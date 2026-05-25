@@ -1,18 +1,19 @@
-// app/clientes.tsx
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, StatusBar, Alert, ActivityIndicator } from 'react-native';
-import { useState, useEffect } from 'react';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, StatusBar, Alert, RefreshControl } from 'react-native';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { 
-  initDatabase, 
   getClientes, 
   addCliente, 
   removeCliente, 
+  updateCliente,
   limparBase,
   fazerBackupSimples,
   getEstatisticasCliente,
   getServicosByCliente
 } from './services/database';
 import { formatMoney, formatNumber } from './utils/formatters';
+import { openWhatsApp } from './utils/whatsapp';
 
 // Tipo para representar um cliente
 type Cliente = {
@@ -41,12 +42,16 @@ type Servico = {
   valorPago: number;
 };
 
+// Cache para dados
+const cacheClientes = new Map<string, { data: Cliente[]; timestamp: number }>();
+const CACHE_TTL = 30000; // 30 segundos
+
 export default function ClientesScreen() {
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
   const [telefoneRaw, setTelefoneRaw] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null);
   const [estatisticas, setEstatisticas] = useState<EstatisticasCliente | null>(null);
   const [servicosCliente, setServicosCliente] = useState<Servico[]>([]);
@@ -56,31 +61,35 @@ export default function ClientesScreen() {
   const [telefoneEdit, setTelefoneEdit] = useState('');
   const [telefoneRawEdit, setTelefoneRawEdit] = useState('');
 
-  // Inicializar banco e carregar clientes
-  useEffect(() => {
-    initDatabase();
-    carregarClientes();
+  // Carregar clientes do banco com cache
+  const carregarClientes = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && cacheClientes.has('all')) {
+      const cached = cacheClientes.get('all')!;
+      if (Date.now() - cached.timestamp < CACHE_TTL) {
+        setClientes(cached.data);
+        return cached.data;
+      }
+    }
+
+    const dados = await getClientes();
+    const clientesData = dados as Cliente[];
+    setClientes(clientesData);
+    
+    cacheClientes.set('all', { data: clientesData, timestamp: Date.now() });
+    return clientesData;
   }, []);
 
-  // Carregar clientes do banco
-  async function carregarClientes() {
-    setLoading(true);
-    const dados = await getClientes();
-    setClientes(dados as Cliente[]);
-    setLoading(false);
-  }
-
   // Carregar estatísticas do cliente
-  async function carregarEstatisticas(clienteId: number) {
+  const carregarEstatisticas = useCallback(async (clienteId: number) => {
     const dados = await getEstatisticasCliente(clienteId);
     setEstatisticas(dados as EstatisticasCliente);
     
     const servicos = await getServicosByCliente(clienteId);
     setServicosCliente(servicos as Servico[]);
-  }
+  }, []);
 
   // Função para formatar o telefone automaticamente
-  function formatarTelefone(texto: string) {
+  const formatarTelefone = useCallback((texto: string) => {
     let numeros = texto.replace(/\D/g, '');
     if (numeros.length > 11) {
       numeros = numeros.slice(0, 11);
@@ -98,22 +107,31 @@ export default function ClientesScreen() {
     }
     
     return { formatado: telefoneFormatado, raw: numeros };
-  }
+  }, []);
 
-  function handleTelefoneChange(texto: string) {
+  const handleTelefoneChange = useCallback((texto: string) => {
     const { formatado, raw } = formatarTelefone(texto);
     setTelefone(formatado);
     setTelefoneRaw(raw);
-  }
+  }, [formatarTelefone]);
 
-  function handleTelefoneEditChange(texto: string) {
+  const handleTelefoneEditChange = useCallback((texto: string) => {
     const { formatado, raw } = formatarTelefone(texto);
     setTelefoneEdit(formatado);
     setTelefoneRawEdit(raw);
-  }
+  }, [formatarTelefone]);
 
-  // Adicionar cliente no banco
-  async function adicionarCliente() {
+  // Voltar para lista
+  const voltarLista = useCallback(() => {
+    setClienteSelecionado(null);
+    setEstatisticas(null);
+    setServicosCliente([]);
+    setModoDetalhe(false);
+    setModoEdicao(false);
+  }, []);
+
+  // Adicionar cliente com atualização otimista
+  const adicionarCliente = useCallback(async () => {
     if (!nome.trim()) {
       Alert.alert('Atenção', 'Digite o nome do cliente!');
       return;
@@ -124,16 +142,29 @@ export default function ClientesScreen() {
       return;
     }
     
-    await addCliente(nome.trim(), telefone, telefoneRaw);
-    setNome('');
-    setTelefone('');
-    setTelefoneRaw('');
-    await carregarClientes();
-    Alert.alert('Sucesso', 'Cliente adicionado com sucesso!');
-  }
+    const newId = await addCliente(nome.trim(), telefone, telefoneRaw);
+    if (newId) {
+      const novoCliente: Cliente = {
+        id: newId as number,
+        nome: nome.trim(),
+        telefone: telefone,
+        telefoneRaw: telefoneRaw,
+        dataCadastro: new Date().toISOString()
+      };
+      setClientes(prev => [novoCliente, ...prev]);
+      
+      setNome('');
+      setTelefone('');
+      setTelefoneRaw('');
+      
+      cacheClientes.delete('all');
+      
+      Alert.alert('Sucesso', 'Cliente adicionado com sucesso!');
+    }
+  }, [nome, telefone, telefoneRaw]);
 
   // Atualizar cliente
-  async function atualizarCliente() {
+  const atualizarCliente = useCallback(async () => {
     if (!nomeEdit.trim()) {
       Alert.alert('Atenção', 'Digite o nome do cliente!');
       return;
@@ -144,73 +175,88 @@ export default function ClientesScreen() {
       return;
     }
     
-    const { updateCliente } = await import('./services/database');
-    const success = await updateCliente(clienteSelecionado!.id, nomeEdit.trim(), telefoneEdit, telefoneRawEdit);
+    const success = await updateCliente(
+      clienteSelecionado!.id, 
+      nomeEdit.trim(), 
+      telefoneEdit, 
+      telefoneRawEdit
+    );
     
     if (success) {
-      Alert.alert('Sucesso', 'Cliente atualizado com sucesso!');
+      setClientes(prev => prev.map(c => 
+        c.id === clienteSelecionado!.id 
+          ? { ...c, nome: nomeEdit.trim(), telefone: telefoneEdit, telefoneRaw: telefoneRawEdit }
+          : c
+      ));
+      
+      setClienteSelecionado(prev => prev ? {
+        ...prev,
+        nome: nomeEdit.trim(),
+        telefone: telefoneEdit,
+        telefoneRaw: telefoneRawEdit
+      } : null);
+      
+      cacheClientes.delete('all');
+      
       setModoEdicao(false);
-      await carregarClientes();
-      if (clienteSelecionado) {
-        await carregarEstatisticas(clienteSelecionado.id);
-        setClienteSelecionado({ ...clienteSelecionado, nome: nomeEdit.trim(), telefone: telefoneEdit, telefoneRaw: telefoneRawEdit });
-      }
+      Alert.alert('Sucesso', 'Cliente atualizado com sucesso!');
     } else {
       Alert.alert('Erro', 'Não foi possível atualizar o cliente');
     }
-  }
+  }, [nomeEdit, telefoneEdit, telefoneRawEdit, clienteSelecionado]);
 
   // Remover cliente
-  async function removerCliente(id: number, nome: string) {
+  const removerCliente = useCallback((id: number, nomeCliente: string) => {
     Alert.alert(
       'Confirmar exclusão',
-      `Deseja realmente remover o cliente ${nome}?\n\nATENÇÃO: Todos os serviços deste cliente também serão removidos!`,
+      `Deseja realmente remover o cliente ${nomeCliente}?\n\nATENÇÃO: Todos os serviços deste cliente também serão removidos!`,
       [
         { text: 'Cancelar', style: 'cancel' },
         { 
           text: 'Remover', 
           style: 'destructive',
           onPress: async () => {
-            await removeCliente(id);
-            await carregarClientes();
-            if (modoDetalhe && clienteSelecionado?.id === id) {
-              voltarLista();
+            const success = await removeCliente(id);
+            if (success) {
+              setClientes(prev => prev.filter(c => c.id !== id));
+              cacheClientes.delete('all');
+              if (modoDetalhe && clienteSelecionado?.id === id) {
+                voltarLista();
+              }
+              Alert.alert('Sucesso', 'Cliente removido!');
             }
-            Alert.alert('Sucesso', 'Cliente removido!');
           }
         }
       ]
     );
-  }
+  }, [clienteSelecionado, modoDetalhe, voltarLista]);
+
+  // Refresh (pull-to-refresh)
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await carregarClientes(true);
+    setRefreshing(false);
+  }, [carregarClientes]);
 
   // Ver detalhes do cliente
-  async function verDetalhes(cliente: Cliente) {
+  const verDetalhes = useCallback(async (cliente: Cliente) => {
     setClienteSelecionado(cliente);
     await carregarEstatisticas(cliente.id);
     setModoDetalhe(true);
-  }
-
-  // Voltar para lista
-  function voltarLista() {
-    setClienteSelecionado(null);
-    setEstatisticas(null);
-    setServicosCliente([]);
-    setModoDetalhe(false);
-    setModoEdicao(false);
-  }
+  }, [carregarEstatisticas]);
 
   // Iniciar edição
-  function iniciarEdicao() {
+  const iniciarEdicao = useCallback(() => {
     if (clienteSelecionado) {
       setNomeEdit(clienteSelecionado.nome);
       setTelefoneEdit(clienteSelecionado.telefone);
       setTelefoneRawEdit(clienteSelecionado.telefoneRaw);
       setModoEdicao(true);
     }
-  }
+  }, [clienteSelecionado]);
 
   // Fazer backup
-  async function handleBackup() {
+  const handleBackup = useCallback(async () => {
     if (clientes.length === 0) {
       Alert.alert('Aviso', 'Nenhum cliente cadastrado para fazer backup');
       return;
@@ -221,10 +267,10 @@ export default function ClientesScreen() {
       'Backup Realizado', 
       'Os dados foram exibidos no console do desenvolvedor.\n\nConecte o celular ao computador e abra o terminal para visualizar.'
     );
-  }
+  }, [clientes.length]);
 
   // Limpar todos os clientes
-  async function handleLimparTodos() {
+  const handleLimparTodos = useCallback(() => {
     if (clientes.length === 0) {
       Alert.alert('Aviso', 'Não há clientes para limpar');
       return;
@@ -240,30 +286,31 @@ export default function ClientesScreen() {
           style: 'destructive',
           onPress: async () => {
             await limparBase();
-            await carregarClientes();
+            setClientes([]);
+            cacheClientes.clear();
             Alert.alert('Atenção', 'Todos os clientes foram removidos!');
           }
         }
       ]
     );
-  }
+  }, [clientes.length]);
 
   // Navegar para adicionar serviço
-  function adicionarServico() {
+  const adicionarServico = useCallback(() => {
     if (clienteSelecionado) {
       router.push(`/servicos?clienteId=${clienteSelecionado.id}`);
     }
-  }
+  }, [clienteSelecionado]);
 
   // Ver todos os serviços do cliente
-  function verTodosServicos() {
+  const verTodosServicos = useCallback(() => {
     if (clienteSelecionado) {
       router.push(`/servicos?clienteId=${clienteSelecionado.id}`);
     }
-  }
+  }, [clienteSelecionado]);
 
   // Renderizar badge de status
-  function renderStatusBadge(status: string) {
+  const renderStatusBadge = useCallback((status: string) => {
     const statusConfig: Record<string, { text: string; color: string; bg: string }> = {
       'pendente': { text: '⏳ Pendente', color: '#856404', bg: '#fff3cd' },
       'andamento': { text: '🔧 Em Andamento', color: '#0c5460', bg: '#d1ecf1' },
@@ -276,23 +323,26 @@ export default function ClientesScreen() {
         <Text style={[styles.statusText, { color: config.color }]}>{config.text}</Text>
       </View>
     );
-  }
+  }, []);
+
+  // Efeito inicial
+  useEffect(() => {
+    carregarClientes();
+  }, [carregarClientes]);
+
+  const clientesMemorizados = useMemo(() => clientes, [clientes]);
 
   // Tela de detalhes do cliente
   if (modoDetalhe && clienteSelecionado) {
     if (modoEdicao) {
-      // Modo de edição
       return (
         <>
           <StatusBar barStyle="dark-content" backgroundColor="#f5f5f5" />
           <View style={styles.container}>
-            
             <TouchableOpacity onPress={() => setModoEdicao(false)} style={styles.botaoVoltar}>
               <Text style={styles.botaoVoltarTexto}>← Cancelar edição</Text>
             </TouchableOpacity>
-
             <Text style={styles.titulo}>Editar Cliente</Text>
-
             <View style={styles.form}>
               <Text style={styles.label}>Nome *</Text>
               <TextInput
@@ -303,7 +353,6 @@ export default function ClientesScreen() {
                 onChangeText={setNomeEdit}
                 maxLength={50}
               />
-              
               <Text style={styles.label}>Telefone *</Text>
               <TextInput
                 style={styles.input}
@@ -314,7 +363,6 @@ export default function ClientesScreen() {
                 keyboardType="numeric"
                 maxLength={15}
               />
-              
               <TouchableOpacity style={styles.botaoAdicionar} onPress={atualizarCliente}>
                 <Text style={styles.botaoTexto}>💾 Salvar Alterações</Text>
               </TouchableOpacity>
@@ -324,50 +372,50 @@ export default function ClientesScreen() {
       );
     }
 
-    // Modo de visualização de detalhes
     return (
       <>
         <StatusBar barStyle="dark-content" backgroundColor="#f5f5f5" />
         <View style={styles.container}>
-          
-          {/* Botão de voltar */}
           <TouchableOpacity onPress={voltarLista} style={styles.botaoVoltar}>
             <Text style={styles.botaoVoltarTexto}>← Voltar para lista</Text>
           </TouchableOpacity>
 
-          {/* Cabeçalho do cliente */}
           <View style={styles.detalheHeader}>
             <Text style={styles.detalheNome}>{clienteSelecionado.nome}</Text>
-            <Text style={styles.detalheTelefone}>📞 {clienteSelecionado.telefone}</Text>
+            <View style={styles.detalheLinhaTelefone}>
+              <Text style={styles.detalheTelefone}>📞 {clienteSelecionado.telefone}</Text>
+              <TouchableOpacity 
+                style={styles.botaoWhatsappDetalhe}
+                onPress={() => openWhatsApp(clienteSelecionado.telefoneRaw)}
+              >
+                <Ionicons name="logo-whatsapp" size={22} color="#25D366" />
+                <Text style={styles.botaoWhatsappDetalheTexto}>WhatsApp</Text>
+              </TouchableOpacity>
+            </View>
             <Text style={styles.detalheData}>
               Cliente desde: {new Date(clienteSelecionado.dataCadastro).toLocaleDateString('pt-BR')}
             </Text>
           </View>
 
-          {/* Cards de estatísticas */}
           <View style={styles.statsContainer}>
             <View style={[styles.statCard, { backgroundColor: '#007BFF' }]}>
               <Text style={styles.statNumero}>{formatNumber(estatisticas?.totalServicos || 0)}</Text>
               <Text style={styles.statLabel}>Total Serviços</Text>
             </View>
-            
             <View style={[styles.statCard, { backgroundColor: '#ffc107' }]}>
               <Text style={styles.statNumero}>{formatNumber(estatisticas?.servicosPendentes || 0)}</Text>
               <Text style={styles.statLabel}>Pendentes</Text>
             </View>
-            
             <View style={[styles.statCard, { backgroundColor: '#17a2b8' }]}>
               <Text style={styles.statNumero}>{formatNumber(estatisticas?.servicosAndamento || 0)}</Text>
               <Text style={styles.statLabel}>Andamento</Text>
             </View>
-            
             <View style={[styles.statCard, { backgroundColor: '#28a745' }]}>
               <Text style={styles.statNumero}>{formatNumber(estatisticas?.servicosConcluidos || 0)}</Text>
               <Text style={styles.statLabel}>Concluídos</Text>
             </View>
           </View>
 
-          {/* Financeiro */}
           <View style={styles.financeiroContainer}>
             <Text style={styles.financeiroTitulo}>💰 Financeiro</Text>
             <View style={styles.financeiroLinha}>
@@ -386,7 +434,6 @@ export default function ClientesScreen() {
             </View>
           </View>
 
-          {/* Últimos serviços (prévia) */}
           {servicosCliente.length > 0 && (
             <View style={styles.ultimosServicosContainer}>
               <Text style={styles.ultimosServicosTitulo}>📋 Últimos Serviços</Text>
@@ -412,27 +459,16 @@ export default function ClientesScreen() {
             </View>
           )}
 
-          {/* Botões de ação */}
           <View style={styles.detalheBotoes}>
-            <TouchableOpacity 
-              style={styles.botaoEditar}
-              onPress={iniciarEdicao}
-            >
+            <TouchableOpacity style={styles.botaoEditar} onPress={iniciarEdicao}>
               <Text style={styles.botaoEditarTexto}>✏️ Editar</Text>
             </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={styles.botaoExcluir}
-              onPress={() => removerCliente(clienteSelecionado.id, clienteSelecionado.nome)}
-            >
+            <TouchableOpacity style={styles.botaoExcluir} onPress={() => removerCliente(clienteSelecionado.id, clienteSelecionado.nome)}>
               <Text style={styles.botaoExcluirTexto}>🗑️ Excluir</Text>
             </TouchableOpacity>
           </View>
 
-          <TouchableOpacity 
-            style={styles.botaoServico}
-            onPress={adicionarServico}
-          >
+          <TouchableOpacity style={styles.botaoServico} onPress={adicionarServico}>
             <Text style={styles.botaoServicoTexto}>+ Adicionar Serviço</Text>
           </TouchableOpacity>
         </View>
@@ -441,28 +477,17 @@ export default function ClientesScreen() {
   }
 
   // Tela principal (lista de clientes)
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#007BFF" />
-        <Text style={styles.loadingText}>Carregando clientes...</Text>
-      </View>
-    );
-  }
-
   return (
     <>
       <StatusBar barStyle="dark-content" backgroundColor="#f5f5f5" />
       <View style={styles.container}>
         
-        {/* Botão de voltar */}
         <TouchableOpacity onPress={() => router.back()} style={styles.botaoVoltar}>
           <Text style={styles.botaoVoltarTexto}>← Voltar</Text>
         </TouchableOpacity>
 
         <Text style={styles.titulo}>Clientes</Text>
 
-        {/* Formulário de cadastro */}
         <View style={styles.form}>
           <TextInput
             style={styles.input}
@@ -486,52 +511,54 @@ export default function ClientesScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Botões de utilitários */}
         <View style={styles.botoesContainer}>
           <TouchableOpacity style={styles.botaoBackup} onPress={handleBackup}>
             <Text style={styles.botaoPequenoTexto}>💾 Backup (Console)</Text>
           </TouchableOpacity>
-          
           <TouchableOpacity style={styles.botaoLimpar} onPress={handleLimparTodos}>
             <Text style={styles.botaoPequenoTexto}>⚠️ Limpar Tudo</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Contador e lista */}
         <View style={styles.headerLista}>
-          <Text style={styles.subtitulo}>
-            Clientes Cadastrados
-          </Text>
+          <Text style={styles.subtitulo}>Clientes Cadastrados</Text>
           <View style={styles.contador}>
-            <Text style={styles.contadorTexto}>{formatNumber(clientes.length)}</Text>
+            <Text style={styles.contadorTexto}>{formatNumber(clientesMemorizados.length)}</Text>
           </View>
         </View>
 
         <FlatList
-          data={clientes}
-          keyExtractor={(item) => item.id.toString()}
+          data={clientesMemorizados}
+          keyExtractor={(item) => `cliente_${item.id}`}
           renderItem={({ item }) => (
-            <TouchableOpacity onPress={() => verDetalhes(item)}>
-              <View style={styles.card}>
-                <View style={styles.cardContent}>
-                  <Text style={styles.nome}>{item.nome}</Text>
-                  <Text style={styles.telefone}>{item.telefone}</Text>
-                  <Text style={styles.data}>
-                    📅 {new Date(item.dataCadastro).toLocaleDateString('pt-BR')}
-                  </Text>
-                </View>
-                <View style={styles.cardAcoes}>
-                  <TouchableOpacity
-                    style={styles.botaoRemover}
-                    onPress={() => removerCliente(item.id, item.nome)}
-                  >
-                    <Text style={styles.botaoRemoverTexto}>✗</Text>
-                  </TouchableOpacity>
-                  <Text style={styles.setaDetalhe}>›</Text>
-                </View>
+            <View style={styles.card}>
+              <TouchableOpacity style={styles.cardContent} onPress={() => verDetalhes(item)}>
+                <Text style={styles.nome}>{item.nome}</Text>
+                <Text style={styles.telefone}>{item.telefone}</Text>
+                <Text style={styles.data}>
+                  📅 {new Date(item.dataCadastro).toLocaleDateString('pt-BR')}
+                </Text>
+              </TouchableOpacity>
+              <View style={styles.cardAcoes}>
+                <TouchableOpacity
+                  style={styles.botaoWhatsapp}
+                  onPress={() => openWhatsApp(item.telefoneRaw, `Olá ${item.nome}!`)}
+                >
+                  <Ionicons name="logo-whatsapp" size={24} color="#25D366" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.botaoRemover}
+                  onPress={() => removerCliente(item.id, item.nome)}
+                >
+                  <Text style={styles.botaoRemoverTexto}>✗</Text>
+                </TouchableOpacity>
+                <Text style={styles.setaDetalhe}>›</Text>
               </View>
-            </TouchableOpacity>
+            </View>
           )}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          }
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 20 }}
           ListEmptyComponent={() => (
@@ -551,17 +578,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#f5f5f5',
     padding: 20,
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f5f5f5',
-  },
-  loadingText: {
-    marginTop: 10,
-    fontSize: 16,
-    color: '#666',
   },
   botaoVoltar: {
     marginBottom: 10,
@@ -586,10 +602,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 20,
     elevation: 3,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
   },
   label: {
     fontSize: 14,
@@ -674,10 +686,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
   },
   cardContent: {
     flex: 1,
@@ -700,7 +708,15 @@ const styles = StyleSheet.create({
   cardAcoes: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
+  },
+  botaoWhatsapp: {
+    backgroundColor: '#e9ecef',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   botaoRemover: {
     backgroundColor: '#dc3545',
@@ -733,7 +749,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#bbb',
   },
-  // Estilos da tela de detalhes
   detalheHeader: {
     backgroundColor: 'white',
     padding: 20,
@@ -747,10 +762,30 @@ const styles = StyleSheet.create({
     color: '#333',
     marginBottom: 8,
   },
+  detalheLinhaTelefone: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginBottom: 4,
+  },
   detalheTelefone: {
     fontSize: 16,
     color: '#666',
-    marginBottom: 4,
+  },
+  botaoWhatsappDetalhe: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e9ecef',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    gap: 6,
+  },
+  botaoWhatsappDetalheTexto: {
+    fontSize: 12,
+    color: '#25D366',
+    fontWeight: 'bold',
   },
   detalheData: {
     fontSize: 12,

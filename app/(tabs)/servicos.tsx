@@ -1,6 +1,6 @@
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, StatusBar, Alert, ActivityIndicator, Modal, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
-import { useState, useEffect, useCallback } from 'react';
-import { router, useNavigation } from 'expo-router';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, StatusBar, Alert, ActivityIndicator, Modal, KeyboardAvoidingView, Platform, RefreshControl } from 'react-native';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
 import { 
   getClientes,
   addServico, 
@@ -33,8 +33,23 @@ type Servico = {
   dataConclusao: string | null;
 };
 
+// Cache para dados
+const cacheServicos = new Map<string, { data: Servico[]; timestamp: number }>();
+const CACHE_TTL = 30000; // 30 segundos
+
+// Função auxiliar para texto do status (fora do componente para evitar recriação)
+const getStatusTexto = (status: string): string => {
+  const statusMap: Record<string, string> = {
+    'pendente': 'Pendente',
+    'andamento': 'Em Andamento',
+    'concluido': 'Concluído',
+    'entregue': 'Entregue'
+  };
+  return statusMap[status] || status;
+};
+
 export default function ServicosScreen() {
-  const navigation = useNavigation();
+  const params = useLocalSearchParams<{ clienteId?: string; clienteNome?: string }>();
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null);
   const [buscaCliente, setBuscaCliente] = useState('');
@@ -43,65 +58,110 @@ export default function ServicosScreen() {
   const [descricao, setDescricao] = useState('');
   const [valorOrcamento, setValorOrcamento] = useState('');
   const [servicos, setServicos] = useState<Servico[]>([]);
-  const [servicosLista, setServicosLista] = useState<Servico[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [abaAtiva, setAbaAtiva] = useState<'meus' | 'pendentes' | 'concluidos'>('meus');
 
-  // Verificar se pode voltar (veio de navegação stack)
-  const podeVoltar = navigation.canGoBack();
+  // Cache key atual
+  const cacheKey = useMemo(() => {
+    if (abaAtiva === 'meus' && clienteSelecionado) {
+      return `meus_${clienteSelecionado.id}`;
+    }
+    return abaAtiva;
+  }, [abaAtiva, clienteSelecionado]);
 
-  // Carregar clientes
+  // Carregar clientes (apenas uma vez)
   const carregarClientes = useCallback(async () => {
     const todosClientes = await getClientes();
     setClientes(todosClientes as Cliente[]);
   }, []);
 
-  // Carregar dados
-  const carregarDados = useCallback(async () => {
-    setLoading(true);
-    
-    await carregarClientes();
+  // Buscar dados com cache
+  const buscarDados = useCallback(async (forceRefresh = false) => {
+    // Verificar cache
+    if (!forceRefresh && cacheServicos.has(cacheKey)) {
+      const cached = cacheServicos.get(cacheKey)!;
+      if (Date.now() - cached.timestamp < CACHE_TTL) {
+        setServicos(cached.data);
+        return cached.data;
+      }
+    }
+
+    let dados: Servico[] = [];
     
     if (abaAtiva === 'meus' && clienteSelecionado) {
       const servicosCliente = await getServicosByCliente(clienteSelecionado.id);
-      setServicos(servicosCliente as Servico[]);
+      dados = servicosCliente as Servico[];
     } else if (abaAtiva === 'pendentes') {
       const pendentes = await getServicosPendentes();
-      setServicosLista(pendentes as Servico[]);
+      dados = pendentes as Servico[];
     } else if (abaAtiva === 'concluidos') {
       const concluidos = await getServicosByStatus('concluido');
-      setServicosLista(concluidos as Servico[]);
+      dados = concluidos as Servico[];
     }
-    
-    setLoading(false);
-  }, [clienteSelecionado, abaAtiva, carregarClientes]);
 
-  useEffect(() => {
-    carregarDados();
+    // Atualizar cache
+    cacheServicos.set(cacheKey, { data: dados, timestamp: Date.now() });
+    setServicos(dados);
+    return dados;
+  }, [clienteSelecionado, abaAtiva, cacheKey]);
+
+  // Carregar dados completos
+  const carregarDados = useCallback(async (forceRefresh = false) => {
+    setLoading(true);
+    await carregarClientes();
+    await buscarDados(forceRefresh);
+    setLoading(false);
+  }, [carregarClientes, buscarDados]);
+
+  // Refresh (pull-to-refresh)
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await carregarDados(true);
+    setRefreshing(false);
   }, [carregarDados]);
 
-  const clientesFiltrados = clientes.filter(cliente =>
-    cliente.nome.toLowerCase().includes(buscaCliente.toLowerCase()) ||
-    cliente.telefone.includes(buscaCliente)
-  );
+  // Efeito inicial e quando dependências mudam
+  useEffect(() => {
+    carregarDados();
+  }, [clienteSelecionado, abaAtiva, carregarDados]);
 
-  function selecionarCliente(cliente: Cliente) {
+  // Função para selecionar cliente
+  const selecionarCliente = useCallback((cliente: Cliente) => {
     setClienteSelecionado(cliente);
     setBuscaCliente(`${cliente.nome} - ${cliente.telefone}`);
     setModalClientesVisivel(false);
-  }
+  }, []);
 
-  function limparCliente() {
+  // Verificar parâmetro de navegação (clienteId)
+  useEffect(() => {
+    if (params.clienteId && clientes.length > 0) {
+      const clienteIdNumber = parseInt(params.clienteId);
+      const cliente = clientes.find(c => c.id === clienteIdNumber);
+      if (cliente) {
+        selecionarCliente(cliente);
+      }
+    }
+  }, [params.clienteId, clientes, selecionarCliente]);
+
+  const clientesFiltrados = useMemo(() => {
+    return clientes.filter(cliente =>
+      cliente.nome.toLowerCase().includes(buscaCliente.toLowerCase()) ||
+      cliente.telefone.includes(buscaCliente)
+    );
+  }, [clientes, buscaCliente]);
+
+  const limparCliente = useCallback(() => {
     setClienteSelecionado(null);
     setBuscaCliente('');
-  }
+  }, []);
 
-  function handleValorChange(text: string) {
+  const handleValorChange = useCallback((text: string) => {
     const formatted = formatMoneyInput(text);
     setValorOrcamento(formatted);
-  }
+  }, []);
 
-  async function handleAddServico() {
+  const handleAddServico = useCallback(async () => {
     if (!clienteSelecionado) {
       Alert.alert('Atenção', 'Selecione um cliente!');
       return;
@@ -129,20 +189,21 @@ export default function ServicosScreen() {
     setDescricao('');
     setValorOrcamento('');
     
-    await carregarDados();
+    // Forçar refresh do cache
+    await carregarDados(true);
     Alert.alert('Sucesso', 'Serviço adicionado!');
-  }
+  }, [clienteSelecionado, equipamento, descricao, valorOrcamento, carregarDados]);
 
-  async function handleUpdateStatus(servicoId: number, novoStatus: string, valorPago?: number) {
+  const handleUpdateStatus = useCallback(async (servicoId: number, novoStatus: string, valorPago?: number) => {
     await updateServicoStatus(servicoId, novoStatus, valorPago);
-    await carregarDados();
+    await carregarDados(true);
     Alert.alert('Sucesso', `Status atualizado para ${getStatusTexto(novoStatus)}`);
-  }
+  }, [carregarDados]);
 
-  async function handleRemoveServico(servicoId: number, equipamento: string) {
+  const handleRemoveServico = useCallback((servicoId: number, equipamentoNome: string) => {
     Alert.alert(
       'Confirmar exclusão',
-      `Remover serviço: ${equipamento}?`,
+      `Remover serviço: ${equipamentoNome}?`,
       [
         { text: 'Cancelar', style: 'cancel' },
         { 
@@ -150,15 +211,15 @@ export default function ServicosScreen() {
           style: 'destructive',
           onPress: async () => {
             await removeServico(servicoId);
-            await carregarDados();
+            await carregarDados(true);
             Alert.alert('Sucesso', 'Serviço removido!');
           }
         }
       ]
     );
-  }
+  }, [carregarDados]);
 
-  function solicitarValorPago(servico: Servico) {
+  const solicitarValorPago = useCallback((servico: Servico) => {
     Alert.alert(
       'Concluir Serviço',
       `Serviço: ${servico.equipamento}\nValor orçado: ${formatMoney(servico.valorOrcamento)}\n\nDeseja concluir este serviço?`,
@@ -172,19 +233,9 @@ export default function ServicosScreen() {
         }
       ]
     );
-  }
+  }, [handleUpdateStatus]);
 
-  function getStatusTexto(status: string): string {
-    const statusMap: Record<string, string> = {
-      'pendente': 'Pendente',
-      'andamento': 'Em Andamento',
-      'concluido': 'Concluído',
-      'entregue': 'Entregue'
-    };
-    return statusMap[status] || status;
-  }
-
-  function renderStatusBadge(status: string) {
+  const renderStatusBadge = useCallback((status: string) => {
     const statusConfig: Record<string, { text: string; color: string; bg: string }> = {
       'pendente': { text: '⏳ Pendente', color: '#856404', bg: '#fff3cd' },
       'andamento': { text: '🔧 Em Andamento', color: '#0c5460', bg: '#d1ecf1' },
@@ -197,24 +248,95 @@ export default function ServicosScreen() {
         <Text style={[styles.statusText, { color: config.color }]}>{config.text}</Text>
       </View>
     );
-  }
+  }, []);
 
-  function formatarData(data: string) {
+  const formatarData = useCallback((data: string) => {
     if (!data) return 'Data não disponível';
     try {
       return new Date(data).toLocaleDateString('pt-BR');
     } catch {
       return data;
     }
-  }
+  }, []);
 
-  function formatarMoeda(valor: number) {
-    return formatMoney(valor);
-  }
+  // Componente de card de serviço
+  const ServicoCard = useCallback(({ item }: { item: Servico }) => (
+    <View style={styles.servicoCard}>
+      <View style={styles.servicoHeader}>
+        {renderStatusBadge(item.status)}
+        <Text style={styles.servicoData}>
+          {formatarData(item.dataAbertura)}
+        </Text>
+      </View>
+      
+      {(abaAtiva === 'pendentes' || abaAtiva === 'concluidos') && (
+        <Text style={styles.clienteNome}>{item.clienteNome}</Text>
+      )}
+      
+      <Text style={styles.servicoEquipamento}>{item.equipamento}</Text>
+      <Text style={styles.servicoDescricao} numberOfLines={2}>{item.descricao}</Text>
+      
+      <View style={styles.servicoValores}>
+        <Text style={styles.valorOrcamento}>{formatMoney(item.valorOrcamento)}</Text>
+        <Text style={styles.valorPago}>Pago: {formatMoney(item.valorPago)}</Text>
+      </View>
 
-  const dadosExibidos = abaAtiva === 'meus' ? servicos : servicosLista;
+      {item.status === 'pendente' && (
+        <View style={styles.botoesStatus}>
+          <TouchableOpacity 
+            style={[styles.botaoStatus, styles.botaoAndamento]}
+            onPress={() => handleUpdateStatus(item.id, 'andamento')}
+          >
+            <Text style={styles.botaoStatusTexto}>Iniciar</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            style={[styles.botaoStatus, styles.botaoExcluir]}
+            onPress={() => handleRemoveServico(item.id, item.equipamento)}
+          >
+            <Text style={styles.botaoStatusTexto}>Excluir</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
-  if (loading) {
+      {item.status === 'andamento' && (
+        <View style={styles.botoesStatus}>
+          <TouchableOpacity 
+            style={[styles.botaoStatus, styles.botaoConcluir]}
+            onPress={() => solicitarValorPago(item)}
+          >
+            <Text style={styles.botaoStatusTexto}>Concluir</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            style={[styles.botaoStatus, styles.botaoExcluir]}
+            onPress={() => handleRemoveServico(item.id, item.equipamento)}
+          >
+            <Text style={styles.botaoStatusTexto}>Excluir</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {(item.status === 'concluido' || item.status === 'entregue') && (
+        <View style={styles.botoesStatus}>
+          {item.status === 'concluido' && (
+            <TouchableOpacity 
+              style={[styles.botaoStatus, styles.botaoEntregue]}
+              onPress={() => handleUpdateStatus(item.id, 'entregue')}
+            >
+              <Text style={styles.botaoStatusTexto}>Entregar</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity 
+            style={[styles.botaoStatus, styles.botaoExcluir]}
+            onPress={() => handleRemoveServico(item.id, item.equipamento)}
+          >
+            <Text style={styles.botaoStatusTexto}>Excluir</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
+  ), [abaAtiva, renderStatusBadge, formatarData, handleUpdateStatus, handleRemoveServico, solicitarValorPago]);
+
+  if (loading && !refreshing) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#007BFF" />
@@ -228,12 +350,10 @@ export default function ServicosScreen() {
       <StatusBar barStyle="dark-content" backgroundColor="#f5f5f5" />
       <View style={styles.container}>
         
-        {/* Botão de voltar - aparece apenas se veio de navegação stack */}
-        {podeVoltar && (
-          <TouchableOpacity onPress={() => router.back()} style={styles.botaoVoltar}>
-            <Text style={styles.botaoVoltarTexto}>← Voltar</Text>
-          </TouchableOpacity>
-        )}
+        {/* Botão de voltar */}
+        <TouchableOpacity onPress={() => router.back()} style={styles.botaoVoltar}>
+          <Text style={styles.botaoVoltarTexto}>← Voltar</Text>
+        </TouchableOpacity>
 
         <Text style={styles.titulo}>🔧 Serviços</Text>
 
@@ -271,214 +391,136 @@ export default function ServicosScreen() {
           </TouchableOpacity>
         </View>
 
-        {abaAtiva === 'meus' && (
-          <KeyboardAvoidingView 
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-            keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
-          >
-            <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled={true}>
-              <View style={styles.form}>
-                <Text style={styles.formTitulo}>Novo Serviço</Text>
-                
-                <View style={styles.buscaClienteContainer}>
-                  <Text style={styles.label}>Cliente:</Text>
-                  <TouchableOpacity 
-                    style={styles.buscaClienteButton}
-                    onPress={() => setModalClientesVisivel(true)}
-                  >
-                    <TextInput
-                      style={styles.buscaClienteInput}
-                      placeholder="🔍 Buscar cliente por nome ou telefone..."
-                      placeholderTextColor="#999"
-                      value={buscaCliente}
-                      onChangeText={setBuscaCliente}
-                      onFocus={() => setModalClientesVisivel(true)}
-                      editable={false}
-                      pointerEvents="none"
-                    />
-                    {clienteSelecionado && (
-                      <TouchableOpacity style={styles.limparCliente} onPress={limparCliente}>
-                        <Text style={styles.limparClienteTexto}>✗</Text>
-                      </TouchableOpacity>
-                    )}
-                  </TouchableOpacity>
-                </View>
-
-                <Modal
-                  visible={modalClientesVisivel}
-                  animationType="slide"
-                  transparent={true}
-                  onRequestClose={() => setModalClientesVisivel(false)}
-                >
-                  <View style={styles.modalContainer}>
-                    <View style={styles.modalContent}>
-                      <View style={styles.modalHeader}>
-                        <Text style={styles.modalTitulo}>Selecionar Cliente</Text>
-                        <TouchableOpacity onPress={() => setModalClientesVisivel(false)}>
-                          <Text style={styles.modalFechar}>✗</Text>
-                        </TouchableOpacity>
-                      </View>
-                      
+        {/* FlatList principal (sem ScrollView aninhada!) */}
+        <FlatList
+          data={servicos}
+          keyExtractor={(item) => `servico_${item.id}`}
+          renderItem={({ item }) => <ServicoCard item={item} />}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          }
+          ListHeaderComponent={
+            abaAtiva === 'meus' ? (
+              <KeyboardAvoidingView 
+                behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+                keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
+              >
+                <View style={styles.form}>
+                  <Text style={styles.formTitulo}>Novo Serviço</Text>
+                  
+                  <View style={styles.buscaClienteContainer}>
+                    <Text style={styles.label}>Cliente:</Text>
+                    <TouchableOpacity 
+                      style={styles.buscaClienteButton}
+                      onPress={() => setModalClientesVisivel(true)}
+                    >
                       <TextInput
-                        style={styles.modalBusca}
-                        placeholder="Buscar cliente..."
+                        style={styles.buscaClienteInput}
+                        placeholder="🔍 Buscar cliente por nome ou telefone..."
                         placeholderTextColor="#999"
                         value={buscaCliente}
                         onChangeText={setBuscaCliente}
-                        autoFocus
+                        onFocus={() => setModalClientesVisivel(true)}
+                        editable={false}
+                        pointerEvents="none"
                       />
-                      
-                      <FlatList
-                        data={clientesFiltrados}
-                        keyExtractor={(item) => item.id.toString()}
-                        renderItem={({ item }) => (
-                          <TouchableOpacity 
-                            style={styles.modalClienteItem}
-                            onPress={() => selecionarCliente(item)}
-                          >
-                            <Text style={styles.modalClienteNome}>{item.nome}</Text>
-                            <Text style={styles.modalClienteTelefone}>{item.telefone}</Text>
-                          </TouchableOpacity>
-                        )}
-                        ListEmptyComponent={() => (
-                          <View style={styles.modalEmpty}>
-                            <Text style={styles.modalEmptyText}>Nenhum cliente encontrado</Text>
-                            <Text style={styles.modalEmptySubtext}>Cadastre um cliente primeiro</Text>
-                          </View>
-                        )}
-                      />
-                    </View>
-                  </View>
-                </Modal>
-
-                {clienteSelecionado && (
-                  <View style={styles.clienteInfoCard}>
-                    <Text style={styles.clienteInfoNome}>{clienteSelecionado.nome}</Text>
-                    <Text style={styles.clienteInfoTelefone}>📞 {clienteSelecionado.telefone}</Text>
-                  </View>
-                )}
-
-                <TextInput
-                  style={styles.input}
-                  placeholder="Equipamento"
-                  placeholderTextColor="#999"
-                  value={equipamento}
-                  onChangeText={setEquipamento}
-                />
-                
-                <TextInput
-                  style={[styles.input, styles.textArea]}
-                  placeholder="Observações do serviço"
-                  placeholderTextColor="#999"
-                  value={descricao}
-                  onChangeText={setDescricao}
-                  multiline
-                  numberOfLines={3}
-                  textAlignVertical="top"
-                />
-                
-                <TextInput
-                  style={styles.input}
-                  placeholder="Valor do orçamento (R$)"
-                  placeholderTextColor="#999"
-                  value={valorOrcamento}
-                  onChangeText={handleValorChange}
-                  keyboardType="numeric"
-                />
-                
-                <TouchableOpacity style={styles.botaoAdicionar} onPress={handleAddServico}>
-                  <Text style={styles.botaoTexto}>+ Adicionar Serviço</Text>
-                </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </KeyboardAvoidingView>
-        )}
-
-        {/* Título da lista */}
-        {abaAtiva === 'meus' && (
-          <Text style={styles.listaTitulo}>
-            {clienteSelecionado ? `Serviços de ${clienteSelecionado.nome}` : 'Selecione um cliente para ver os serviços'}
-          </Text>
-        )}
-
-        <FlatList
-          data={dadosExibidos}
-          keyExtractor={(item) => item.id.toString()}
-          renderItem={({ item }) => (
-            <View style={styles.servicoCard}>
-              <View style={styles.servicoHeader}>
-                {renderStatusBadge(item.status)}
-                <Text style={styles.servicoData}>
-                  {formatarData(item.dataAbertura)}
-                </Text>
-              </View>
-              
-              {(abaAtiva === 'pendentes' || abaAtiva === 'concluidos') && (
-                <Text style={styles.clienteNome}>{item.clienteNome}</Text>
-              )}
-              
-              <Text style={styles.servicoEquipamento}>{item.equipamento}</Text>
-              <Text style={styles.servicoDescricao} numberOfLines={2}>{item.descricao}</Text>
-              
-              <View style={styles.servicoValores}>
-                <Text style={styles.valorOrcamento}>{formatarMoeda(item.valorOrcamento)}</Text>
-                <Text style={styles.valorPago}>Pago: {formatarMoeda(item.valorPago)}</Text>
-              </View>
-
-              {item.status === 'pendente' && (
-                <View style={styles.botoesStatus}>
-                  <TouchableOpacity 
-                    style={[styles.botaoStatus, styles.botaoAndamento]}
-                    onPress={() => handleUpdateStatus(item.id, 'andamento')}
-                  >
-                    <Text style={styles.botaoStatusTexto}>Iniciar</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity 
-                    style={[styles.botaoStatus, styles.botaoExcluir]}
-                    onPress={() => handleRemoveServico(item.id, item.equipamento)}
-                  >
-                    <Text style={styles.botaoStatusTexto}>Excluir</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {item.status === 'andamento' && (
-                <View style={styles.botoesStatus}>
-                  <TouchableOpacity 
-                    style={[styles.botaoStatus, styles.botaoConcluir]}
-                    onPress={() => solicitarValorPago(item)}
-                  >
-                    <Text style={styles.botaoStatusTexto}>Concluir</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity 
-                    style={[styles.botaoStatus, styles.botaoExcluir]}
-                    onPress={() => handleRemoveServico(item.id, item.equipamento)}
-                  >
-                    <Text style={styles.botaoStatusTexto}>Excluir</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {(item.status === 'concluido' || item.status === 'entregue') && (
-                <View style={styles.botoesStatus}>
-                  {item.status === 'concluido' && (
-                    <TouchableOpacity 
-                      style={[styles.botaoStatus, styles.botaoEntregue]}
-                      onPress={() => handleUpdateStatus(item.id, 'entregue')}
-                    >
-                      <Text style={styles.botaoStatusTexto}>Entregar</Text>
+                      {clienteSelecionado && (
+                        <TouchableOpacity style={styles.limparCliente} onPress={limparCliente}>
+                          <Text style={styles.limparClienteTexto}>✗</Text>
+                        </TouchableOpacity>
+                      )}
                     </TouchableOpacity>
-                  )}
-                  <TouchableOpacity 
-                    style={[styles.botaoStatus, styles.botaoExcluir]}
-                    onPress={() => handleRemoveServico(item.id, item.equipamento)}
+                  </View>
+
+                  <Modal
+                    visible={modalClientesVisivel}
+                    animationType="slide"
+                    transparent={true}
+                    onRequestClose={() => setModalClientesVisivel(false)}
                   >
-                    <Text style={styles.botaoStatusTexto}>Excluir</Text>
+                    <View style={styles.modalContainer}>
+                      <View style={styles.modalContent}>
+                        <View style={styles.modalHeader}>
+                          <Text style={styles.modalTitulo}>Selecionar Cliente</Text>
+                          <TouchableOpacity onPress={() => setModalClientesVisivel(false)}>
+                            <Text style={styles.modalFechar}>✗</Text>
+                          </TouchableOpacity>
+                        </View>
+                        
+                        <TextInput
+                          style={styles.modalBusca}
+                          placeholder="Buscar cliente..."
+                          placeholderTextColor="#999"
+                          value={buscaCliente}
+                          onChangeText={setBuscaCliente}
+                          autoFocus
+                        />
+                        
+                        <FlatList
+                          data={clientesFiltrados}
+                          keyExtractor={(item) => `cliente_${item.id}`}
+                          renderItem={({ item }) => (
+                            <TouchableOpacity 
+                              style={styles.modalClienteItem}
+                              onPress={() => selecionarCliente(item)}
+                            >
+                              <Text style={styles.modalClienteNome}>{item.nome}</Text>
+                              <Text style={styles.modalClienteTelefone}>{item.telefone}</Text>
+                            </TouchableOpacity>
+                          )}
+                          ListEmptyComponent={() => (
+                            <View style={styles.modalEmpty}>
+                              <Text style={styles.modalEmptyText}>Nenhum cliente encontrado</Text>
+                              <Text style={styles.modalEmptySubtext}>Cadastre um cliente primeiro</Text>
+                            </View>
+                          )}
+                        />
+                      </View>
+                    </View>
+                  </Modal>
+
+                  {clienteSelecionado && (
+                    <View style={styles.clienteInfoCard}>
+                      <Text style={styles.clienteInfoNome}>{clienteSelecionado.nome}</Text>
+                      <Text style={styles.clienteInfoTelefone}>📞 {clienteSelecionado.telefone}</Text>
+                    </View>
+                  )}
+
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Equipamento"
+                    placeholderTextColor="#999"
+                    value={equipamento}
+                    onChangeText={setEquipamento}
+                  />
+                  
+                  <TextInput
+                    style={[styles.input, styles.textArea]}
+                    placeholder="Observações do serviço"
+                    placeholderTextColor="#999"
+                    value={descricao}
+                    onChangeText={setDescricao}
+                    multiline
+                    numberOfLines={3}
+                    textAlignVertical="top"
+                  />
+                  
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Valor do orçamento (R$)"
+                    placeholderTextColor="#999"
+                    value={valorOrcamento}
+                    onChangeText={handleValorChange}
+                    keyboardType="numeric"
+                  />
+                  
+                  <TouchableOpacity style={styles.botaoAdicionar} onPress={handleAddServico}>
+                    <Text style={styles.botaoTexto}>+ Adicionar Serviço</Text>
                   </TouchableOpacity>
                 </View>
-              )}
-            </View>
-          )}
+              </KeyboardAvoidingView>
+            ) : null
+          }
           ListEmptyComponent={() => (
             <View style={styles.emptyContainer}>
               <Text style={styles.emptyText}>Nenhum serviço encontrado</Text>
@@ -491,6 +533,8 @@ export default function ServicosScreen() {
               </Text>
             </View>
           )}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
         />
       </View>
     </>
@@ -533,7 +577,7 @@ const styles = StyleSheet.create({
   },
   abasContainer: {
     flexDirection: 'row',
-    marginBottom: 20,
+    marginBottom: 15,
     backgroundColor: '#e9ecef',
     borderRadius: 10,
     padding: 4,
@@ -564,7 +608,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'white',
     padding: 15,
     borderRadius: 12,
-    marginBottom: 20,
+    marginBottom: 15,
   },
   formTitulo: {
     fontSize: 18,
@@ -651,11 +695,8 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 16,
   },
-  listaTitulo: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    marginBottom: 10,
-    color: '#555',
+  listContent: {
+    paddingBottom: 20,
   },
   servicoCard: {
     backgroundColor: 'white',

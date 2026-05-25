@@ -1,8 +1,12 @@
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, StatusBar, Alert, Modal, Share, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, StatusBar, Alert, Modal, Share, KeyboardAvoidingView, Platform, FlatList, Switch, Image } from 'react-native';
 import { useState, useEffect } from 'react';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
 import { formatMoney, formatMoneyInput, parseMoney } from './utils/formatters';
+import ImagePickerComponent from './components/ImagePickerComponent';
+import { carregarConfiguracaoEmpresa, salvarConfiguracaoEmpresa, ConfiguracaoEmpresa } from './services/recibosStorage';
 
 // ============================================
 // FUNÇÃO DE FORMATAÇÃO DE TELEFONE
@@ -32,23 +36,12 @@ function formatarTelefone(texto: string) {
 // TIPOS
 // ============================================
 
-type ConfiguracaoEmpresa = {
-  nomeOficina: string;
-  cnpj: string;
-  endereco: string;
-  telefone: string;
-  email: string;
-  responsavel: string;
-  cidade: string;
-  logo?: string;
-  mensagemRodape?: string;
-};
-
-type ItemServico = {
+type ItemOrcamento = {
   id: string;
-  equipamento: string;
   descricao: string;
-  valor: number;
+  valorUnitario: number;
+  quantidade: number;
+  total: number;
 };
 
 type DadosOrcamento = {
@@ -56,9 +49,13 @@ type DadosOrcamento = {
   clienteTelefone: string;
   clienteTelefoneRaw: string;
   clienteEmail: string;
-  itens: ItemServico[];
-  validade: string;
+  itens: ItemOrcamento[];
   observacoes: string;
+  formaPagamento: string;
+  desconto?: number;
+  acrescimo?: number;
+  percentualDesconto?: number;
+  vencimento?: string;
 };
 
 type OrcamentoGerado = {
@@ -73,123 +70,43 @@ type OrcamentoGerado = {
 // CONFIGURAÇÕES PADRÃO
 // ============================================
 
-const CONFIG_PADRAO: ConfiguracaoEmpresa = {
-  nomeOficina: 'OFICINA DO SEU SOGRO',
-  cnpj: '12.345.678/0001-90',
-  endereco: 'Rua das Oficinas, 123 - Centro',
-  telefone: '(11) 99999-9999',
-  email: 'contato@oficinadoseusogro.com.br',
-  responsavel: 'João Silva',
-  cidade: 'São Paulo/SP',
-  mensagemRodape: 'Este orçamento é válido por 30 dias'
-};
-
-const VALIDADE_OPCOES = ['7 dias', '15 dias', '30 dias', '60 dias', '90 dias'];
-
-// ============================================
-// STORAGE KEYS
-// ============================================
-
-const STORAGE_KEYS = {
-  CONFIG_EMPRESA: '@orcamento_config_empresa',
-  ULTIMO_NUMERO: '@orcamento_ultimo_numero',
-  ORCAMENTOS_SALVOS: '@orcamento_orcamentos_salvos',
-};
-
-// ============================================
-// FUNÇÕES DE ARMAZENAMENTO
-// ============================================
-
-async function salvarConfiguracaoEmpresa(config: ConfiguracaoEmpresa): Promise<void> {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEYS.CONFIG_EMPRESA, JSON.stringify(config));
-  } catch (error) {
-    console.error('Erro ao salvar configuração:', error);
-  }
-}
-
-async function carregarConfiguracaoEmpresa(): Promise<ConfiguracaoEmpresa> {
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_KEYS.CONFIG_EMPRESA);
-    if (saved) {
-      return JSON.parse(saved);
-    }
-    return CONFIG_PADRAO;
-  } catch (error) {
-    console.error('Erro ao carregar configuração:', error);
-    return CONFIG_PADRAO;
-  }
-}
-
-async function getProximoNumeroOrcamento(): Promise<number> {
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_KEYS.ULTIMO_NUMERO);
-    if (saved) {
-      const ultimo = parseInt(saved);
-      return ultimo + 1;
-    }
-    return 1;
-  } catch (error) {
-    console.error('Erro ao obter próximo número:', error);
-    return 1;
-  }
-}
-
-async function atualizarUltimoNumeroOrcamento(numero: number): Promise<void> {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEYS.ULTIMO_NUMERO, numero.toString());
-  } catch (error) {
-    console.error('Erro ao atualizar número:', error);
-  }
-}
-
-async function salvarOrcamento(orcamento: OrcamentoGerado): Promise<void> {
-  try {
-    const orcamentos = await carregarOrcamentosSalvos();
-    orcamentos.unshift(orcamento);
-    await AsyncStorage.setItem(STORAGE_KEYS.ORCAMENTOS_SALVOS, JSON.stringify(orcamentos.slice(0, 100)));
-  } catch (error) {
-    console.error('Erro ao salvar orçamento:', error);
-  }
-}
-
-async function carregarOrcamentosSalvos(): Promise<OrcamentoGerado[]> {
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_KEYS.ORCAMENTOS_SALVOS);
-    if (saved) {
-      return JSON.parse(saved);
-    }
-    return [];
-  } catch (error) {
-    console.error('Erro ao carregar orçamentos:', error);
-    return [];
-  }
-}
+const FORMAS_PAGAMENTO = ['Dinheiro', 'PIX', 'Cartão de Débito', 'Cartão de Crédito', 'Transferência Bancária', 'Boleto'];
 
 // ============================================
 // TELA PRINCIPAL
 // ============================================
 
 export default function OrcamentoScreen() {
-  const [configEmpresa, setConfigEmpresa] = useState<ConfiguracaoEmpresa>(CONFIG_PADRAO);
+  const [configEmpresa, setConfigEmpresa] = useState<ConfiguracaoEmpresa | null>(null);
   const [modalConfigVisivel, setModalConfigVisivel] = useState(false);
-  const [configEdit, setConfigEdit] = useState<ConfiguracaoEmpresa>(CONFIG_PADRAO);
+  const [configEdit, setConfigEdit] = useState<ConfiguracaoEmpresa | null>(null);
   
   const [dadosOrcamento, setDadosOrcamento] = useState<DadosOrcamento>({
     clienteNome: '',
     clienteTelefone: '',
     clienteTelefoneRaw: '',
     clienteEmail: '',
-    itens: [{ id: Date.now().toString(), equipamento: '', descricao: '', valor: 0 }],
-    validade: '30 dias',
-    observacoes: ''
+    itens: [{ id: Date.now().toString(), descricao: '', valorUnitario: 0, quantidade: 1, total: 0 }],
+    observacoes: '',
+    formaPagamento: 'Dinheiro',
+    desconto: 0,
+    acrescimo: 0,
+    percentualDesconto: 0,
+    vencimento: ''
   });
   
   const [orcamentoGerado, setOrcamentoGerado] = useState<OrcamentoGerado | null>(null);
   const [modalPreviewVisivel, setModalPreviewVisivel] = useState(false);
   const [ultimoNumeroOrcamento, setUltimoNumeroOrcamento] = useState(0);
+  
+  // Estados para modais de imagem
+  const [modalLogoVisivel, setModalLogoVisivel] = useState(false);
+  const [modalAssinaturaVisivel, setModalAssinaturaVisivel] = useState(false);
 
-  // Carregar dados iniciais
+  // ============================================
+  // CARREGAR DADOS INICIAIS
+  // ============================================
+
   useEffect(() => {
     carregarConfiguracoes();
     carregarUltimoNumeroOrcamento();
@@ -202,18 +119,85 @@ export default function OrcamentoScreen() {
   };
 
   const salvarConfiguracoes = async () => {
-    await salvarConfiguracaoEmpresa(configEdit);
-    setConfigEmpresa(configEdit);
-    setModalConfigVisivel(false);
-    Alert.alert('Sucesso', 'Configurações salvas!');
+    if (configEdit) {
+      await salvarConfiguracaoEmpresa(configEdit);
+      setConfigEmpresa(configEdit);
+      setModalConfigVisivel(false);
+      Alert.alert('Sucesso', 'Configurações salvas!');
+    }
   };
 
   const carregarUltimoNumeroOrcamento = async () => {
-    const numero = await getProximoNumeroOrcamento();
-    setUltimoNumeroOrcamento(numero - 1);
+    try {
+      const saved = await AsyncStorage.getItem('@ultimo_numero_orcamento');
+      if (saved) {
+        setUltimoNumeroOrcamento(parseInt(saved));
+      } else {
+        setUltimoNumeroOrcamento(0);
+      }
+    } catch (error) {
+      console.error('Erro ao carregar número:', error);
+    }
   };
 
-  // Função para formatar telefone
+  const salvarUltimoNumeroOrcamento = async (numero: number) => {
+    try {
+      await AsyncStorage.setItem('@ultimo_numero_orcamento', numero.toString());
+    } catch (error) {
+      console.error('Erro ao salvar número:', error);
+    }
+  };
+
+  // ============================================
+  // FUNÇÕES DOS ITENS
+  // ============================================
+
+  const adicionarItem = () => {
+    setDadosOrcamento(prev => ({
+      ...prev,
+      itens: [...prev.itens, { id: Date.now().toString(), descricao: '', valorUnitario: 0, quantidade: 1, total: 0 }]
+    }));
+  };
+
+  const removerItem = (id: string) => {
+    if (dadosOrcamento.itens.length === 1) {
+      Alert.alert('Atenção', 'Mantenha pelo menos um item no orçamento');
+      return;
+    }
+    setDadosOrcamento(prev => ({
+      ...prev,
+      itens: prev.itens.filter(item => item.id !== id)
+    }));
+  };
+
+  const atualizarItem = (id: string, campo: keyof ItemOrcamento, valor: string | number) => {
+    setDadosOrcamento(prev => ({
+      ...prev,
+      itens: prev.itens.map(item => {
+        if (item.id === id) {
+          const updated = { ...item, [campo]: valor };
+          if (campo === 'valorUnitario' || campo === 'quantidade') {
+            updated.total = (typeof updated.valorUnitario === 'number' ? updated.valorUnitario : 0) * 
+                           (typeof updated.quantidade === 'number' ? updated.quantidade : 1);
+          }
+          return updated;
+        }
+        return item;
+      })
+    }));
+  };
+
+  const handleValorUnitarioChange = (id: string, text: string) => {
+    const formatted = formatMoneyInput(text);
+    const valorNumerico = parseMoney(formatted);
+    atualizarItem(id, 'valorUnitario', isNaN(valorNumerico) ? 0 : valorNumerico);
+  };
+
+  const handleQuantidadeChange = (id: string, text: string) => {
+    const quantidade = parseFloat(text);
+    atualizarItem(id, 'quantidade', isNaN(quantidade) ? 1 : quantidade);
+  };
+
   const handleTelefoneChange = (text: string) => {
     const { formatado, raw } = formatarTelefone(text);
     setDadosOrcamento(prev => ({
@@ -223,42 +207,35 @@ export default function OrcamentoScreen() {
     }));
   };
 
-  // Funções para gerenciar múltiplos itens
-  const adicionarItem = () => {
-    setDadosOrcamento(prev => ({
-      ...prev,
-      itens: [...prev.itens, { id: Date.now().toString(), equipamento: '', descricao: '', valor: 0 }]
-    }));
+  const calcularSubtotal = () => {
+    return dadosOrcamento.itens.reduce((sum, item) => sum + item.total, 0);
   };
 
-  const removerItem = (id: string) => {
-    if (dadosOrcamento.itens.length === 1) {
-      Alert.alert('Atenção', 'Mantenha pelo menos um serviço no orçamento');
-      return;
+  const calcularTotal = () => {
+    let total = calcularSubtotal();
+    if (dadosOrcamento.desconto) total -= dadosOrcamento.desconto;
+    if (dadosOrcamento.acrescimo) total += dadosOrcamento.acrescimo;
+    return total;
+  };
+
+  const calcularPercentualDesconto = () => {
+    const subtotal = calcularSubtotal();
+    if (subtotal > 0 && dadosOrcamento.desconto) {
+      return ((dadosOrcamento.desconto / subtotal) * 100).toFixed(0);
     }
+    return 0;
+  };
+
+  const aplicarDescontoPercentual = (percentual: string) => {
+    const pct = parseFloat(percentual);
+    if (isNaN(pct)) return;
+    const subtotal = calcularSubtotal();
+    const valorDesconto = (subtotal * pct) / 100;
     setDadosOrcamento(prev => ({
       ...prev,
-      itens: prev.itens.filter(item => item.id !== id)
+      desconto: valorDesconto,
+      percentualDesconto: pct
     }));
-  };
-
-  const atualizarItem = (id: string, campo: keyof ItemServico, valor: string | number) => {
-    setDadosOrcamento(prev => ({
-      ...prev,
-      itens: prev.itens.map(item => 
-        item.id === id ? { ...item, [campo]: valor } : item
-      )
-    }));
-  };
-
-  const handleValorItemChange = (id: string, text: string) => {
-    const formatted = formatMoneyInput(text);
-    const valorNumerico = parseMoney(formatted);
-    atualizarItem(id, 'valor', isNaN(valorNumerico) ? 0 : valorNumerico);
-  };
-
-  const calcularTotalOrcamento = () => {
-    return dadosOrcamento.itens.reduce((sum, item) => sum + item.valor, 0);
   };
 
   const limparFormulario = () => {
@@ -267,33 +244,45 @@ export default function OrcamentoScreen() {
       clienteTelefone: '',
       clienteTelefoneRaw: '',
       clienteEmail: '',
-      itens: [{ id: Date.now().toString(), equipamento: '', descricao: '', valor: 0 }],
-      validade: '30 dias',
-      observacoes: ''
+      itens: [{ id: Date.now().toString(), descricao: '', valorUnitario: 0, quantidade: 1, total: 0 }],
+      observacoes: '',
+      formaPagamento: 'Dinheiro',
+      desconto: 0,
+      acrescimo: 0,
+      percentualDesconto: 0,
+      vencimento: ''
     });
   };
 
+  // ============================================
+  // GERAR DATA DE VENCIMENTO
+  // ============================================
+
+  const getDataVencimento = (dias: number = 10) => {
+    const data = new Date();
+    data.setDate(data.getDate() + dias);
+    return data.toLocaleDateString('pt-BR');
+  };
+
+  // ============================================
+  // GERAR TEXTO PARA COMPARTILHAR
+  // ============================================
+
   const gerarTextoOrcamento = (dados: DadosOrcamento, config: ConfiguracaoEmpresa, numero: number) => {
-    const dataAtual = new Date().toLocaleDateString('pt-BR');
-    const dataValidade = new Date();
-    const diasValidade = parseInt(dados.validade.split(' ')[0]);
-    dataValidade.setDate(dataValidade.getDate() + diasValidade);
-    const dataValidadeStr = dataValidade.toLocaleDateString('pt-BR');
-    const totalOrcamento = calcularTotalOrcamento();
-    const valorFormatado = formatMoney(totalOrcamento);
+    const dataAtual = new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+    const dataVencimento = dados.vencimento || getDataVencimento(10);
+    const subtotal = calcularSubtotal();
+    const total = calcularTotal();
+    const percentualDesconto = calcularPercentualDesconto();
     
     let itensTexto = '';
     dados.itens.forEach((item, index) => {
-      itensTexto += `
-${index + 1}. Equipamento: ${item.equipamento || 'Não informado'}
-   Descrição: ${item.descricao || 'Não informada'}
-   Valor: ${formatMoney(item.valor)}
-`;
+      itensTexto += `${index + 1}. ${item.descricao || '-'}\n   Valor: ${formatMoney(item.valorUnitario)} | Qtd: ${item.quantidade} | Total: ${formatMoney(item.total)}\n`;
     });
     
     return `
 ${'='.repeat(50)}
-                    ${config.nomeOficina}
+${config.nomeOficina}
 ${'='.repeat(50)}
 CNPJ: ${config.cnpj}
 ${config.endereco} - ${config.cidade}
@@ -303,7 +292,7 @@ ${'='.repeat(50)}
 
 ORÇAMENTO Nº ${String(numero).padStart(6, '0')}
 Data: ${dataAtual}
-Válido até: ${dataValidadeStr}
+Vencimento: ${dataVencimento}
 
 ${'-'.repeat(50)}
 DADOS DO CLIENTE
@@ -313,66 +302,252 @@ ${dados.clienteTelefone ? `Telefone: ${dados.clienteTelefone}` : ''}
 ${dados.clienteEmail ? `E-mail: ${dados.clienteEmail}` : ''}
 
 ${'-'.repeat(50)}
-SERVIÇOS ORÇADOS
+ITENS DO ORÇAMENTO
 ${'-'.repeat(50)}
 ${itensTexto}
 ${'-'.repeat(50)}
-VALOR TOTAL: ${valorFormatado}
+RESUMO
 ${'-'.repeat(50)}
+Subtotal: ${formatMoney(subtotal)}
+${dados.desconto ? `Desconto: -${formatMoney(dados.desconto)} (${percentualDesconto}%)` : ''}
+${dados.acrescimo ? `Acréscimo: +${formatMoney(dados.acrescimo)}` : ''}
+Total: ${formatMoney(total)}
 
-${dados.observacoes ? `Observações: ${dados.observacoes}\n` : ''}
-
-Condições:
-• Este orçamento é válido até ${dataValidadeStr}
-• Os preços podem sofrer alterações após este período
-• Serviço com garantia de 90 dias
+Forma de Pagamento: ${dados.formaPagamento}
+${dados.observacoes ? `Observações: ${dados.observacoes}` : ''}
 
 ${config.cidade}, ${dataAtual}
 
-Assinatura do Cliente: ____________________
+${config.mensagemRodape || 'Este é um orçamento válido por 10 dias'}
 
-${'='.repeat(50)}
-${config.mensagemRodape || 'Este documento é uma proposta comercial'}
 ${'='.repeat(50)}
     `;
   };
 
-  const gerarOrcamento = async () => {
+  // ============================================
+  // GERAR HTML PARA PDF COM LOGO E ASSINATURA
+  // ============================================
+
+  const gerarHTMLOrcamento = (dados: DadosOrcamento, config: ConfiguracaoEmpresa, numero: number) => {
+    const dataAtual = new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+    const dataVencimento = dados.vencimento || getDataVencimento(10);
+    const subtotal = calcularSubtotal();
+    const total = calcularTotal();
+    const percentualDesconto = calcularPercentualDesconto();
+    
+    let itensHTML = '';
+    dados.itens.forEach((item) => {
+      itensHTML += `
+        <tr>
+          <td style="padding: 8px; border-bottom: 1px solid #ddd;">${item.descricao || '-'}</td>
+          <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">${formatMoney(item.valorUnitario)}</td>
+          <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: center;">${item.quantidade} un</td>
+          <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">${formatMoney(item.total)}</td>
+        </tr>
+      `;
+    });
+    
+    // Logo HTML
+    const logoSrc = config.usarLogo && config.logo ? config.logo : '';
+    const logoHTML = logoSrc ? `<img src="${logoSrc}" style="max-width: 200px; max-height: 80px; margin-bottom: 10px;" />` : `<div class="empresa-nome">${config.nomeOficina}</div>`;
+    
+    // Assinatura HTML
+    const assinaturaSrc = config.usarAssinatura && config.assinaturaEletronica ? config.assinaturaEletronica : '';
+    const assinaturaHTML = assinaturaSrc ? 
+      `<img src="${assinaturaSrc}" style="max-width: 200px; max-height: 60px; margin-top: 5px; margin-bottom: 5px;" />` : 
+      `<div class="assinatura-linha">____________________</div>`;
+    
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <title>Orçamento ${String(numero).padStart(6, '0')}</title>
+        <style>
+          body {
+            font-family: 'Courier New', monospace;
+            padding: 40px;
+            max-width: 800px;
+            margin: 0 auto;
+            font-size: 12px;
+          }
+          .header {
+            text-align: center;
+            margin-bottom: 20px;
+            border-bottom: 1px dashed #000;
+            padding-bottom: 15px;
+          }
+          .empresa-nome {
+            font-size: 18px;
+            font-weight: bold;
+            text-transform: uppercase;
+          }
+          .empresa-info {
+            font-size: 10px;
+            color: #555;
+          }
+          .orcamento-info {
+            text-align: center;
+            margin: 20px 0;
+          }
+          .orcamento-numero {
+            font-size: 14px;
+            font-weight: bold;
+          }
+          .cliente-info {
+            margin: 20px 0;
+            padding: 10px;
+            background: #f5f5f5;
+          }
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 15px 0;
+          }
+          th {
+            background: #e9ecef;
+            padding: 10px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+          }
+          .valor-final {
+            font-size: 16px;
+            font-weight: bold;
+            text-align: right;
+            margin-top: 15px;
+            padding-top: 10px;
+            border-top: 2px solid #000;
+          }
+          .pagamento {
+            margin: 15px 0;
+            padding: 10px;
+            background: #f5f5f5;
+          }
+          .assinatura {
+            margin-top: 40px;
+            text-align: center;
+          }
+          .assinatura-linha {
+            width: 60%;
+            border-top: 1px solid #000;
+            margin: 10px auto;
+          }
+          .footer {
+            text-align: center;
+            font-size: 9px;
+            color: #999;
+            margin-top: 30px;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          ${logoHTML}
+          <div class="empresa-info">CNPJ: ${config.cnpj}</div>
+          <div class="empresa-info">${config.endereco} - ${config.cidade}</div>
+          <div class="empresa-info">Tel: ${config.telefone} | Email: ${config.email}</div>
+          <div class="empresa-info">Resp: ${config.responsavel}</div>
+        </div>
+        
+        <div class="orcamento-info">
+          <div class="orcamento-numero">ORÇAMENTO Nº ${String(numero).padStart(6, '0')}</div>
+          <div>Data: ${dataAtual}</div>
+          <div>Vencimento: ${dataVencimento}</div>
+        </div>
+        
+        <div class="cliente-info">
+          <div><strong>Cliente:</strong> ${dados.clienteNome}</div>
+          ${dados.clienteTelefone ? `<div><strong>Telefone:</strong> ${dados.clienteTelefone}</div>` : ''}
+          ${dados.clienteEmail ? `<div><strong>E-mail:</strong> ${dados.clienteEmail}</div>` : ''}
+        </div>
+        
+        <table>
+          <thead>
+            <tr>
+              <th>DESCRIÇÃO</th>
+              <th style="text-align: right;">VALOR</th>
+              <th style="text-align: center;">QTD</th>
+              <th style="text-align: right;">TOTAL</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${itensHTML}
+          </tbody>
+        </table>
+        
+        <div style="text-align: right;">
+          <div><strong>Subtotal:</strong> ${formatMoney(subtotal)}</div>
+          ${dados.desconto && dados.desconto > 0 ? `<div><strong>Desconto:</strong> -${formatMoney(dados.desconto)} (${percentualDesconto}%)</div>` : ''}
+          ${dados.acrescimo && dados.acrescimo > 0 ? `<div><strong>Acréscimo:</strong> +${formatMoney(dados.acrescimo)}</div>` : ''}
+          <div class="valor-final"><strong>Valor Total:</strong> ${formatMoney(total)}</div>
+        </div>
+        
+        <div class="pagamento">
+          <div><strong>Forma de Pagamento:</strong> ${dados.formaPagamento}</div>
+          ${dados.observacoes ? `<div><strong>Observações:</strong> ${dados.observacoes}</div>` : ''}
+        </div>
+        
+        <div class="assinatura">
+          <div>${config.cidade}, ${dataAtual}</div>
+          ${assinaturaHTML}
+          <div style="margin-top: 5px;">Assinatura</div>
+        </div>
+        
+        <div class="footer">
+          ${config.mensagemRodape || 'Este orçamento é válido por 10 dias'}
+        </div>
+      </body>
+      </html>
+    `;
+  };
+
+  // ============================================
+  // GERAR ORÇAMENTO
+  // ============================================
+
+  const gerarOrcamento = () => {
     if (!dadosOrcamento.clienteNome.trim()) {
       Alert.alert('Atenção', 'Digite o nome do cliente!');
       return;
     }
     
-    const itensValidos = dadosOrcamento.itens.some(item => item.equipamento.trim() && item.descricao.trim() && item.valor > 0);
+    const itensValidos = dadosOrcamento.itens.some(item => item.descricao.trim() && item.total > 0);
     if (!itensValidos) {
-      Alert.alert('Atenção', 'Adicione pelo menos um serviço completo (equipamento, descrição e valor)!');
+      Alert.alert('Atenção', 'Adicione pelo menos um item com descrição e valor!');
       return;
     }
     
-    if (calcularTotalOrcamento() <= 0) {
-      Alert.alert('Atenção', 'Digite um valor válido para o serviço!');
-      return;
-    }
-
     const novoNumero = ultimoNumeroOrcamento + 1;
     const novoOrcamento: OrcamentoGerado = {
       id: Date.now().toString(),
       numero: novoNumero,
       dados: { ...dadosOrcamento, itens: [...dadosOrcamento.itens] },
-      configEmpresa: { ...configEmpresa },
+      configEmpresa: configEmpresa!,
       data: new Date().toISOString()
     };
-
+    
     setOrcamentoGerado(novoOrcamento);
     setUltimoNumeroOrcamento(novoNumero);
-    await atualizarUltimoNumeroOrcamento(novoNumero);
-    await salvarOrcamento(novoOrcamento);
-    
+    salvarUltimoNumeroOrcamento(novoNumero);
     setModalPreviewVisivel(true);
   };
 
-  const compartilharOrcamento = async () => {
-    if (!orcamentoGerado) return;
+  const gerarPDF = async () => {
+    if (!orcamentoGerado || !configEmpresa) return;
+    const htmlContent = gerarHTMLOrcamento(orcamentoGerado.dados, orcamentoGerado.configEmpresa, orcamentoGerado.numero);
+    
+    try {
+      const { uri } = await Print.printToFileAsync({ html: htmlContent });
+      await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: 'Salvar Orçamento PDF' });
+    } catch (err) {
+      console.error('Erro ao gerar PDF:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Erro desconhecido';
+      Alert.alert('Erro', `Não foi possível gerar o PDF: ${errorMessage}`);
+    }
+  };
+
+  const compartilharTexto = async () => {
+    if (!orcamentoGerado || !configEmpresa) return;
     
     const textoOrcamento = gerarTextoOrcamento(orcamentoGerado.dados, orcamentoGerado.configEmpresa, orcamentoGerado.numero);
     
@@ -381,11 +556,72 @@ ${'='.repeat(50)}
         message: textoOrcamento,
         title: `Orçamento ${String(orcamentoGerado.numero).padStart(6, '0')}`
       });
-    } catch (error) {
-      console.error('Erro ao compartilhar:', error);
-      Alert.alert('Erro', 'Não foi possível compartilhar o orçamento');
+    } catch (err) {
+      console.error('Erro ao compartilhar:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Erro desconhecido';
+      Alert.alert('Erro', `Não foi possível compartilhar o orçamento: ${errorMessage}`);
     }
   };
+
+  // ============================================
+  // RENDERIZAÇÃO DO FORMULÁRIO
+  // ============================================
+
+  const renderItemForm = ({ item, index }: { item: ItemOrcamento; index: number }) => (
+    <View key={item.id} style={styles.itemContainer}>
+      <View style={styles.itemHeader}>
+        <Text style={styles.itemNumero}>Item {index + 1}</Text>
+        <TouchableOpacity style={styles.botaoRemoverItem} onPress={() => removerItem(item.id)}>
+          <Text style={styles.botaoRemoverItemTexto}>🗑️ Remover</Text>
+        </TouchableOpacity>
+      </View>
+      
+      <TextInput
+        style={styles.input}
+        placeholder="Descrição do produto/serviço *"
+        placeholderTextColor="#999"
+        value={item.descricao}
+        onChangeText={(text) => atualizarItem(item.id, 'descricao', text)}
+      />
+      
+      <View style={styles.rowInputs}>
+        <View style={styles.colInput}>
+          <Text style={styles.labelPequeno}>Valor Unitário</Text>
+          <TextInput
+            style={styles.inputPequeno}
+            placeholder="R$ 0,00"
+            placeholderTextColor="#999"
+            value={formatMoney(item.valorUnitario)}
+            onChangeText={(text) => handleValorUnitarioChange(item.id, text)}
+            keyboardType="numeric"
+          />
+        </View>
+        <View style={styles.colInput}>
+          <Text style={styles.labelPequeno}>Quantidade</Text>
+          <TextInput
+            style={styles.inputPequeno}
+            placeholder="1"
+            placeholderTextColor="#999"
+            value={item.quantidade.toString()}
+            onChangeText={(text) => handleQuantidadeChange(item.id, text)}
+            keyboardType="numeric"
+          />
+        </View>
+        <View style={styles.colInputTotal}>
+          <Text style={styles.labelPequeno}>Total</Text>
+          <Text style={styles.totalItem}>{formatMoney(item.total)}</Text>
+        </View>
+      </View>
+    </View>
+  );
+
+  if (!configEmpresa) {
+    return (
+      <View style={styles.loadingContainer}>
+        <Text>Carregando...</Text>
+      </View>
+    );
+  }
 
   return (
     <>
@@ -397,176 +633,175 @@ ${'='.repeat(50)}
       >
         <View style={styles.container}>
           
-          {/* Header customizado */}
+          {/* Header */}
           <View style={styles.header}>
             <TouchableOpacity onPress={() => router.back()} style={styles.botaoVoltar}>
               <Text style={styles.botaoVoltarTexto}>←</Text>
             </TouchableOpacity>
-            
             <Text style={styles.titulo}>Orçamento</Text>
-            
-            <TouchableOpacity 
-              style={styles.botaoConfig}
-              onPress={() => {
-                setConfigEdit(configEmpresa);
-                setModalConfigVisivel(true);
-              }}
-            >
+            <TouchableOpacity style={styles.botaoConfig} onPress={() => { setConfigEdit(configEmpresa); setModalConfigVisivel(true); }}>
               <Text style={styles.botaoConfigTexto}>⚙️</Text>
             </TouchableOpacity>
           </View>
 
-          <ScrollView 
-            style={styles.scrollArea}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.scrollContent}
-            keyboardShouldPersistTaps="handled"
-          >
-            {/* DADOS DO CLIENTE */}
-            <View style={styles.card}>
-              <Text style={styles.cardTitulo}>👤 Dados do Cliente</Text>
-              
-              <TextInput
-                style={styles.input}
-                placeholder="Nome do Cliente *"
-                placeholderTextColor="#999"
-                value={dadosOrcamento.clienteNome}
-                onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, clienteNome: text }))}
-              />
-              
-              <TextInput
-                style={styles.input}
-                placeholder="(  ) 9 9999-9999"
-                placeholderTextColor="#999"
-                value={dadosOrcamento.clienteTelefone}
-                onChangeText={handleTelefoneChange}
-                keyboardType="numeric"
-                maxLength={15}
-              />
-              
-              <TextInput
-                style={styles.input}
-                placeholder="E-mail (opcional)"
-                placeholderTextColor="#999"
-                value={dadosOrcamento.clienteEmail}
-                onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, clienteEmail: text }))}
-                keyboardType="email-address"
-                autoCapitalize="none"
-              />
-            </View>
+          <FlatList
+            data={dadosOrcamento.itens}
+            keyExtractor={(item) => item.id}
+            renderItem={renderItemForm}
+            ListHeaderComponent={
+              <>
+                {/* DADOS DO CLIENTE */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitulo}>👤 Dados do Cliente</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Nome do Cliente *"
+                    placeholderTextColor="#999"
+                    value={dadosOrcamento.clienteNome}
+                    onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, clienteNome: text }))}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="(  ) 9 9999-9999"
+                    placeholderTextColor="#999"
+                    value={dadosOrcamento.clienteTelefone}
+                    onChangeText={handleTelefoneChange}
+                    keyboardType="numeric"
+                    maxLength={15}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="E-mail (opcional)"
+                    placeholderTextColor="#999"
+                    value={dadosOrcamento.clienteEmail}
+                    onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, clienteEmail: text }))}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Data de Vencimento (opcional)"
+                    placeholderTextColor="#999"
+                    value={dadosOrcamento.vencimento}
+                    onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, vencimento: text }))}
+                  />
+                </View>
 
-            {/* SERVIÇOS - MÚLTIPLOS ITENS */}
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardTitulo}>🔧 Serviços</Text>
-                <TouchableOpacity style={styles.botaoAdicionarItem} onPress={adicionarItem}>
-                  <Text style={styles.botaoAdicionarItemTexto}>+ Adicionar Item</Text>
-                </TouchableOpacity>
-              </View>
-              
-              {dadosOrcamento.itens.map((item, index) => (
-                <View key={item.id} style={styles.itemContainer}>
-                  <View style={styles.itemHeader}>
-                    <Text style={styles.itemNumero}>Item {index + 1}</Text>
-                    <TouchableOpacity 
-                      style={styles.botaoRemoverItem}
-                      onPress={() => removerItem(item.id)}
-                    >
-                      <Text style={styles.botaoRemoverItemTexto}>🗑️ Remover</Text>
-                    </TouchableOpacity>
+                {/* BOTÃO ADICIONAR ITEM */}
+                <View style={styles.card}>
+                  <TouchableOpacity style={styles.botaoAdicionarItem} onPress={adicionarItem}>
+                    <Text style={styles.botaoAdicionarItemTexto}>+ Adicionar Item</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            }
+            ListFooterComponent={
+              <>
+                {/* RESULTADOS */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitulo}>💰 Resumo</Text>
+                  
+                  <View style={styles.resumoLinha}>
+                    <Text style={styles.resumoLabel}>Subtotal:</Text>
+                    <Text style={styles.resumoValor}>{formatMoney(calcularSubtotal())}</Text>
+                  </View>
+                  
+                  <View style={styles.resumoLinha}>
+                    <Text style={styles.resumoLabel}>Desconto (%):</Text>
+                    <View style={styles.rowDesconto}>
+                      <TextInput
+                        style={styles.inputDescontoPercentual}
+                        placeholder="0"
+                        placeholderTextColor="#999"
+                        value={calcularPercentualDesconto().toString()}
+                        onChangeText={(text) => aplicarDescontoPercentual(text)}
+                        keyboardType="numeric"
+                      />
+                      <Text style={styles.percentualSymbol}>%</Text>
+                    </View>
+                  </View>
+                  
+                  <View style={styles.resumoLinha}>
+                    <Text style={styles.resumoLabel}>Desconto (R$):</Text>
+                    <TextInput
+                      style={styles.inputDesconto}
+                      placeholder="R$ 0,00"
+                      value={formatMoney(dadosOrcamento.desconto || 0)}
+                      onChangeText={(text) => {
+                        const valor = parseMoney(formatMoneyInput(text));
+                        setDadosOrcamento(prev => ({ ...prev, desconto: isNaN(valor) ? 0 : valor }));
+                      }}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  
+                  <View style={styles.resumoLinha}>
+                    <Text style={styles.resumoLabel}>Acréscimo:</Text>
+                    <TextInput
+                      style={styles.inputDesconto}
+                      placeholder="R$ 0,00"
+                      value={formatMoney(dadosOrcamento.acrescimo || 0)}
+                      onChangeText={(text) => {
+                        const valor = parseMoney(formatMoneyInput(text));
+                        setDadosOrcamento(prev => ({ ...prev, acrescimo: isNaN(valor) ? 0 : valor }));
+                      }}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  
+                  <View style={styles.resumoLinhaTotal}>
+                    <Text style={styles.resumoLabelTotal}>TOTAL:</Text>
+                    <Text style={styles.resumoValorTotal}>{formatMoney(calcularTotal())}</Text>
+                  </View>
+                </View>
+
+                {/* PAGAMENTO E OBSERVAÇÕES */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitulo}>💳 Pagamento</Text>
+                  
+                  <View style={styles.pagamentoContainer}>
+                    {FORMAS_PAGAMENTO.map((forma) => (
+                      <TouchableOpacity
+                        key={forma}
+                        style={[styles.opcaoPagamento, dadosOrcamento.formaPagamento === forma && styles.opcaoPagamentoAtiva]}
+                        onPress={() => setDadosOrcamento(prev => ({ ...prev, formaPagamento: forma }))}
+                      >
+                        <Text style={[styles.opcaoPagamentoTexto, dadosOrcamento.formaPagamento === forma && styles.opcaoPagamentoTextoAtivo]}>
+                          {forma}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
                   
                   <TextInput
-                    style={styles.input}
-                    placeholder="Equipamento *"
-                    placeholderTextColor="#999"
-                    value={item.equipamento}
-                    onChangeText={(text) => atualizarItem(item.id, 'equipamento', text)}
-                  />
-                  
-                  <TextInput
                     style={[styles.input, styles.textArea]}
-                    placeholder="Descrição do Serviço *"
+                    placeholder="Observações (opcional)"
                     placeholderTextColor="#999"
-                    value={item.descricao}
-                    onChangeText={(text) => atualizarItem(item.id, 'descricao', text)}
+                    value={dadosOrcamento.observacoes}
+                    onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, observacoes: text }))}
                     multiline
                     numberOfLines={3}
-                    textAlignVertical="top"
-                  />
-                  
-                  <TextInput
-                    style={styles.inputValor}
-                    placeholder="Valor (R$) *"
-                    placeholderTextColor="#999"
-                    value={formatMoney(item.valor)}
-                    onChangeText={(text) => handleValorItemChange(item.id, text)}
-                    keyboardType="numeric"
                   />
                 </View>
-              ))}
-              
-              <View style={styles.totalContainer}>
-                <Text style={styles.totalLabel}>TOTAL DO ORÇAMENTO:</Text>
-                <Text style={styles.totalValor}>{formatMoney(calcularTotalOrcamento())}</Text>
-              </View>
-            </View>
 
-            {/* VALIDADE E OBSERVAÇÕES */}
-            <View style={styles.card}>
-              <Text style={styles.cardTitulo}>📅 Validade</Text>
-              
-              <View style={styles.validadeContainer}>
-                {VALIDADE_OPCOES.map((validade) => (
-                  <TouchableOpacity
-                    key={validade}
-                    style={[
-                      styles.validadeOpcao,
-                      dadosOrcamento.validade === validade && styles.validadeOpcaoAtiva
-                    ]}
-                    onPress={() => setDadosOrcamento(prev => ({ ...prev, validade: validade }))}
-                  >
-                    <Text style={[
-                      styles.validadeOpcaoTexto,
-                      dadosOrcamento.validade === validade && styles.validadeOpcaoTextoAtivo
-                    ]}>
-                      {validade}
-                    </Text>
+                {/* BOTÕES DE AÇÃO */}
+                <View style={styles.botoesContainer}>
+                  <TouchableOpacity style={styles.botaoLimpar} onPress={limparFormulario}>
+                    <Text style={styles.botaoLimparTexto}>🗑️ Limpar</Text>
                   </TouchableOpacity>
-                ))}
-              </View>
-              
-              <Text style={styles.label}>Observações Gerais</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                placeholder="Observações adicionais (opcional)"
-                placeholderTextColor="#999"
-                value={dadosOrcamento.observacoes}
-                onChangeText={(text) => setDadosOrcamento(prev => ({ ...prev, observacoes: text }))}
-                multiline
-                numberOfLines={3}
-              />
-            </View>
+                  <TouchableOpacity style={styles.botaoGerar} onPress={gerarOrcamento}>
+                    <Text style={styles.botaoGerarTexto}>👁️ Visualizar Orçamento</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            }
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          />
 
-            {/* BOTÕES DE AÇÃO */}
-            <View style={styles.botoesContainer}>
-              <TouchableOpacity style={styles.botaoLimpar} onPress={limparFormulario}>
-                <Text style={styles.botaoLimparTexto}>🗑️ Limpar</Text>
-              </TouchableOpacity>
-              
-              <TouchableOpacity style={styles.botaoGerar} onPress={gerarOrcamento}>
-                <Text style={styles.botaoGerarTexto}>👁️ Visualizar Orçamento</Text>
-              </TouchableOpacity>
-            </View>
-          </ScrollView>
-
-          {/* MODAIS... (manter iguais) */}
-          <Modal
-            visible={modalConfigVisivel}
-            animationType="slide"
-            transparent={true}
-            onRequestClose={() => setModalConfigVisivel(false)}
-          >
+          {/* MODAL - CONFIGURAÇÕES DA EMPRESA */}
+          <Modal visible={modalConfigVisivel} animationType="slide" transparent>
             <View style={styles.modalContainer}>
               <View style={styles.modalContent}>
                 <View style={styles.modalHeader}>
@@ -575,78 +810,62 @@ ${'='.repeat(50)}
                     <Text style={styles.modalFechar}>✗</Text>
                   </TouchableOpacity>
                 </View>
-                
-                <ScrollView showsVerticalScrollIndicator={false}>
+                <ScrollView>
                   <Text style={styles.labelConfig}>Nome da Oficina</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="Nome da Oficina"
-                    value={configEdit.nomeOficina}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, nomeOficina: text }))}
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.nomeOficina} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, nomeOficina: text } : null)} />
                   <Text style={styles.labelConfig}>CNPJ</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="CNPJ"
-                    value={configEdit.cnpj}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, cnpj: text }))}
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.cnpj} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, cnpj: text } : null)} />
                   <Text style={styles.labelConfig}>Endereço</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="Endereço"
-                    value={configEdit.endereco}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, endereco: text }))}
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.endereco} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, endereco: text } : null)} />
                   <Text style={styles.labelConfig}>Cidade/UF</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="Cidade/UF"
-                    value={configEdit.cidade}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, cidade: text }))}
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.cidade} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, cidade: text } : null)} />
                   <Text style={styles.labelConfig}>Telefone</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="Telefone"
-                    value={configEdit.telefone}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, telefone: text }))}
-                    keyboardType="phone-pad"
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.telefone} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, telefone: text } : null)} />
                   <Text style={styles.labelConfig}>E-mail</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="E-mail"
-                    value={configEdit.email}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, email: text }))}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.email} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, email: text } : null)} keyboardType="email-address" autoCapitalize="none" />
                   <Text style={styles.labelConfig}>Responsável</Text>
-                  <TextInput
-                    style={styles.inputConfig}
-                    placeholder="Responsável"
-                    value={configEdit.responsavel}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, responsavel: text }))}
-                  />
-                  
+                  <TextInput style={styles.inputConfig} value={configEdit?.responsavel} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, responsavel: text } : null)} />
+                  <Text style={styles.labelConfig}>Motorícia / Registro</Text>
+                  <TextInput style={styles.inputConfig} value={configEdit?.motorEcia} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, motorEcia: text } : null)} />
                   <Text style={styles.labelConfig}>Mensagem do Rodapé</Text>
-                  <TextInput
-                    style={[styles.inputConfig, styles.textAreaConfig]}
-                    placeholder="Mensagem personalizada"
-                    value={configEdit.mensagemRodape}
-                    onChangeText={(text) => setConfigEdit(prev => ({ ...prev, mensagemRodape: text }))}
-                    multiline
-                    numberOfLines={2}
-                  />
+                  <TextInput style={[styles.inputConfig, styles.textAreaConfig]} value={configEdit?.mensagemRodape} onChangeText={(text) => setConfigEdit(prev => prev ? { ...prev, mensagemRodape: text } : null)} multiline />
+                  
+                  <Text style={styles.labelConfig}>🖼️ Imagens</Text>
+                  
+                  <View style={styles.switchContainer}>
+                    <Text style={styles.labelConfigPequeno}>Usar logo da oficina:</Text>
+                    <Switch
+                      value={configEdit?.usarLogo || false}
+                      onValueChange={(value) => setConfigEdit(prev => prev ? { ...prev, usarLogo: value } : null)}
+                      trackColor={{ false: '#ddd', true: '#28a745' }}
+                    />
+                  </View>
+
+                  <TouchableOpacity style={styles.botaoImagem} onPress={() => setModalLogoVisivel(true)}>
+                    <Text style={styles.botaoImagemTexto}>
+                      {configEdit?.logo ? '✏️ Alterar Logo' : '+ Adicionar Logo'}
+                    </Text>
+                    <Text style={styles.botaoImagemDescricao}>Logo aparece no topo do orçamento</Text>
+                  </TouchableOpacity>
+
+                  <View style={styles.divisor} />
+
+                  <View style={styles.switchContainer}>
+                    <Text style={styles.labelConfigPequeno}>Usar assinatura eletrônica:</Text>
+                    <Switch
+                      value={configEdit?.usarAssinatura || false}
+                      onValueChange={(value) => setConfigEdit(prev => prev ? { ...prev, usarAssinatura: value } : null)}
+                      trackColor={{ false: '#ddd', true: '#28a745' }}
+                    />
+                  </View>
+
+                  <TouchableOpacity style={styles.botaoImagem} onPress={() => setModalAssinaturaVisivel(true)}>
+                    <Text style={styles.botaoImagemTexto}>
+                      {configEdit?.assinaturaEletronica ? '✏️ Alterar Assinatura' : '+ Adicionar Assinatura'}
+                    </Text>
+                    <Text style={styles.botaoImagemDescricao}>Assinatura aparece no final do orçamento</Text>
+                  </TouchableOpacity>
                 </ScrollView>
-                
                 <TouchableOpacity style={styles.botaoSalvarConfig} onPress={salvarConfiguracoes}>
                   <Text style={styles.botaoSalvarConfigTexto}>Salvar Configurações</Text>
                 </TouchableOpacity>
@@ -654,12 +873,8 @@ ${'='.repeat(50)}
             </View>
           </Modal>
 
-          <Modal
-            visible={modalPreviewVisivel}
-            animationType="slide"
-            transparent={true}
-            onRequestClose={() => setModalPreviewVisivel(false)}
-          >
+          {/* MODAL - PREVIEW DO ORÇAMENTO */}
+          <Modal visible={modalPreviewVisivel} animationType="slide" transparent onRequestClose={() => setModalPreviewVisivel(false)}>
             <View style={styles.modalContainerPreview}>
               <View style={styles.modalContentPreview}>
                 <View style={styles.modalHeaderPreview}>
@@ -671,100 +886,102 @@ ${'='.repeat(50)}
                 
                 <ScrollView style={styles.previewScroll}>
                   <View style={styles.previewOrcamento}>
-                    <Text style={styles.previewEmpresa}>{configEmpresa.nomeOficina}</Text>
+                    {configEmpresa.usarLogo && configEmpresa.logo ? (
+                      <Image source={{ uri: configEmpresa.logo }} style={styles.previewLogo} resizeMode="contain" />
+                    ) : (
+                      <Text style={styles.previewEmpresa}>{configEmpresa.nomeOficina}</Text>
+                    )}
                     <Text style={styles.previewEmpresaInfo}>CNPJ: {configEmpresa.cnpj}</Text>
                     <Text style={styles.previewEmpresaInfo}>{configEmpresa.endereco} - {configEmpresa.cidade}</Text>
                     <Text style={styles.previewEmpresaInfo}>Tel: {configEmpresa.telefone} | Email: {configEmpresa.email}</Text>
                     <Text style={styles.previewEmpresaInfo}>Resp: {configEmpresa.responsavel}</Text>
                     
-                    <Text style={styles.previewNumero}>
-                      ORÇAMENTO Nº {String(ultimoNumeroOrcamento + 1).padStart(6, '0')}
-                    </Text>
+                    <Text style={styles.previewNumero}>ORÇAMENTO Nº {String(ultimoNumeroOrcamento + 1).padStart(6, '0')}</Text>
+                    <Text style={styles.previewData}>Data: {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}</Text>
+                    <Text style={styles.previewVencimento}>Vencimento: {dadosOrcamento.vencimento || getDataVencimento(10)}</Text>
                     
-                    <View style={styles.previewLinha}>
-                      <Text style={styles.previewLabel}>Data:</Text>
-                      <Text style={styles.previewValor}>{new Date().toLocaleDateString('pt-BR')}</Text>
-                    </View>
-                    
-                    <View style={styles.previewLinha}>
-                      <Text style={styles.previewLabel}>Válido até:</Text>
-                      <Text style={styles.previewValor}>
-                        {(() => {
-                          const data = new Date();
-                          data.setDate(data.getDate() + parseInt(dadosOrcamento.validade.split(' ')[0]));
-                          return data.toLocaleDateString('pt-BR');
-                        })()}
-                      </Text>
-                    </View>
-                    
-                    <View style={styles.previewDivider} />
-                    
-                    <Text style={styles.previewSubTitulo}>DADOS DO CLIENTE</Text>
-                    <View style={styles.previewLinha}>
-                      <Text style={styles.previewLabel}>Nome:</Text>
+                    <View style={styles.previewCliente}>
+                      <Text style={styles.previewLabel}>Cliente:</Text>
                       <Text style={styles.previewValor}>{dadosOrcamento.clienteNome}</Text>
+                      {dadosOrcamento.clienteTelefone ? <Text style={styles.previewValor}>📞 {dadosOrcamento.clienteTelefone}</Text> : null}
                     </View>
                     
-                    {dadosOrcamento.clienteTelefone ? (
-                      <View style={styles.previewLinha}>
-                        <Text style={styles.previewLabel}>Telefone:</Text>
-                        <Text style={styles.previewValor}>{dadosOrcamento.clienteTelefone}</Text>
+                    <View style={styles.previewTabela}>
+                      <View style={styles.previewTabelaHeader}>
+                        <Text style={[styles.previewTabelaCelula, styles.previewDescricao]}>DESCRIÇÃO</Text>
+                        <Text style={[styles.previewTabelaCelula, styles.previewValorUnitario]}>VALOR</Text>
+                        <Text style={[styles.previewTabelaCelula, styles.previewQuantidade]}>QTD</Text>
+                        <Text style={[styles.previewTabelaCelula, styles.previewTotalItem]}>TOTAL</Text>
                       </View>
-                    ) : null}
-                    
-                    {dadosOrcamento.clienteEmail ? (
-                      <View style={styles.previewLinha}>
-                        <Text style={styles.previewLabel}>E-mail:</Text>
-                        <Text style={styles.previewValor}>{dadosOrcamento.clienteEmail}</Text>
-                      </View>
-                    ) : null}
-                    
-                    <View style={styles.previewDivider} />
-                    
-                    <Text style={styles.previewSubTitulo}>SERVIÇOS ORÇADOS</Text>
-                    {dadosOrcamento.itens.map((item, index) => (
-                      <View key={item.id} style={styles.previewItem}>
-                        <Text style={styles.previewItemNumero}>Item {index + 1}</Text>
-                        <Text style={styles.previewItemEquipamento}>Equipamento: {item.equipamento || 'Não informado'}</Text>
-                        <Text style={styles.previewItemDescricao}>Descrição: {item.descricao || 'Não informada'}</Text>
-                        <Text style={styles.previewItemValor}>Valor: {formatMoney(item.valor)}</Text>
-                      </View>
-                    ))}
-                    
-                    <View style={styles.previewTotal}>
-                      <Text style={styles.previewTotalLabel}>TOTAL:</Text>
-                      <Text style={styles.previewTotalValor}>{formatMoney(calcularTotalOrcamento())}</Text>
+                      {dadosOrcamento.itens.map((item) => (
+                        <View key={item.id} style={styles.previewTabelaLinha}>
+                          <Text style={[styles.previewTabelaCelula, styles.previewDescricao]}>{item.descricao || '-'}</Text>
+                          <Text style={[styles.previewTabelaCelula, styles.previewValorUnitario]}>{formatMoney(item.valorUnitario)}</Text>
+                          <Text style={[styles.previewTabelaCelula, styles.previewQuantidade]}>{item.quantidade} un</Text>
+                          <Text style={[styles.previewTabelaCelula, styles.previewTotalItem]}>{formatMoney(item.total)}</Text>
+                        </View>
+                      ))}
                     </View>
                     
-                    {dadosOrcamento.observacoes ? (
-                      <View style={styles.previewObservacao}>
-                        <Text style={styles.previewLabel}>Observações:</Text>
-                        <Text style={styles.previewValor}>{dadosOrcamento.observacoes}</Text>
-                      </View>
-                    ) : null}
+                    <View style={styles.previewTotais}>
+                      <Text>Subtotal: {formatMoney(calcularSubtotal())}</Text>
+                      {dadosOrcamento.desconto ? <Text>Desconto: -{formatMoney(dadosOrcamento.desconto)} ({calcularPercentualDesconto()}%)</Text> : null}
+                      {dadosOrcamento.acrescimo ? <Text>Acréscimo: +{formatMoney(dadosOrcamento.acrescimo)}</Text> : null}
+                      <Text style={styles.previewTotalFinal}>Valor Total: {formatMoney(calcularTotal())}</Text>
+                    </View>
                     
-                    <View style={styles.previewObservacao}>
-                      <Text style={styles.previewLabel}>Condições:</Text>
-                      <Text style={styles.previewValor}>• Garantia de 90 dias</Text>
-                      <Text style={styles.previewValor}>• Preços sujeitos a reajuste</Text>
+                    <View style={styles.previewPagamento}>
+                      <Text>Forma de Pagamento: {dadosOrcamento.formaPagamento}</Text>
+                      {dadosOrcamento.observacoes ? <Text>Obs: {dadosOrcamento.observacoes}</Text> : null}
                     </View>
                     
                     <View style={styles.previewAssinatura}>
-                      <Text>{configEmpresa.cidade}, {new Date().toLocaleDateString('pt-BR')}</Text>
                       <View style={styles.previewLinhaAssinatura} />
-                      <Text style={styles.previewAssinaturaTexto}>Assinatura do Cliente</Text>
+                      {configEmpresa.usarAssinatura && configEmpresa.assinaturaEletronica ? (
+                        <>
+                          <Image source={{ uri: configEmpresa.assinaturaEletronica }} style={styles.previewAssinaturaImagem} resizeMode="contain" />
+                          <Text style={styles.previewAssinaturaTexto}>Assinatura</Text>
+                        </>
+                      ) : (
+                        <Text style={styles.previewAssinaturaTexto}>Assinatura</Text>
+                      )}
+                      <Text style={styles.previewDataLocal}>{configEmpresa.cidade}, {new Date().toLocaleDateString('pt-BR')}</Text>
                     </View>
+                    
+                    <Text style={styles.previewRodape}>{configEmpresa.mensagemRodape || 'Este orçamento é válido por 10 dias'}</Text>
                   </View>
                 </ScrollView>
                 
                 <View style={styles.botoesPreview}>
-                  <TouchableOpacity style={styles.botaoCompartilhar} onPress={compartilharOrcamento}>
-                    <Text style={styles.botaoPreviewTexto}>📤 Compartilhar</Text>
+                  <TouchableOpacity style={styles.botaoPDF} onPress={gerarPDF}>
+                    <Text style={styles.botaoPreviewTexto}>📄 PDF</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.botaoCompartilhar} onPress={compartilharTexto}>
+                    <Text style={styles.botaoPreviewTexto}>📤 Texto</Text>
                   </TouchableOpacity>
                 </View>
               </View>
             </View>
           </Modal>
+
+          {/* MODAIS DE IMAGEM */}
+          <ImagePickerComponent
+            visible={modalLogoVisivel}
+            onClose={() => setModalLogoVisivel(false)}
+            onSave={(base64) => setConfigEdit(prev => prev ? { ...prev, logo: base64 } : null)}
+            currentImage={configEdit?.logo}
+            title="🏢 Logo da Oficina"
+            subtitle="Adicione a logo da sua empresa"
+          />
+
+          <ImagePickerComponent
+            visible={modalAssinaturaVisivel}
+            onClose={() => setModalAssinaturaVisivel(false)}
+            onSave={(base64) => setConfigEdit(prev => prev ? { ...prev, assinaturaEletronica: base64 } : null)}
+            currentImage={configEdit?.assinaturaEletronica}
+            title="✍️ Assinatura"
+            subtitle="Adicione sua assinatura digital"
+          />
 
         </View>
       </KeyboardAvoidingView>
@@ -782,12 +999,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#f5f5f5',
     padding: 16,
   },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#f5f5f5',
+  },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 20,
-    paddingHorizontal: 0,
   },
   botaoVoltar: {
     paddingVertical: 8,
@@ -819,9 +1041,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
   },
-  scrollArea: {
-    flex: 1,
-  },
   scrollContent: {
     paddingBottom: 20,
   },
@@ -831,10 +1050,6 @@ const styles = StyleSheet.create({
     padding: 15,
     marginBottom: 15,
     elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
   },
   cardTitulo: {
     fontSize: 18,
@@ -842,22 +1057,14 @@ const styles = StyleSheet.create({
     color: '#333',
     marginBottom: 15,
   },
-  cardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  input: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 12,
     marginBottom: 10,
-  },
-  botaoAdicionarItem: {
-    backgroundColor: '#28a745',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  botaoAdicionarItemTexto: {
-    color: 'white',
-    fontSize: 12,
-    fontWeight: 'bold',
+    fontSize: 16,
+    backgroundColor: '#fff',
   },
   itemContainer: {
     backgroundColor: '#f9f9f9',
@@ -889,7 +1096,90 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: 'bold',
   },
-  totalContainer: {
+  rowInputs: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  colInput: {
+    flex: 2,
+  },
+  colInputTotal: {
+    flex: 2,
+    justifyContent: 'center',
+    alignItems: 'flex-end',
+  },
+  labelPequeno: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 4,
+  },
+  inputPequeno: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 14,
+    backgroundColor: '#fff',
+  },
+  totalItem: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#28a745',
+  },
+  botaoAdicionarItem: {
+    backgroundColor: '#28a745',
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  botaoAdicionarItemTexto: {
+    color: 'white',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
+  resumoLinha: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  resumoLabel: {
+    fontSize: 14,
+    color: '#666',
+  },
+  resumoValor: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#333',
+  },
+  rowDesconto: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  inputDescontoPercentual: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 8,
+    width: 70,
+    textAlign: 'center',
+    fontSize: 14,
+  },
+  percentualSymbol: {
+    fontSize: 14,
+    color: '#666',
+  },
+  inputDesconto: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 8,
+    width: 120,
+    textAlign: 'right',
+    fontSize: 14,
+  },
+  resumoLinhaTotal: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -898,69 +1188,42 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#ddd',
   },
-  totalLabel: {
+  resumoLabelTotal: {
     fontSize: 16,
     fontWeight: 'bold',
     color: '#333',
   },
-  totalValor: {
+  resumoValorTotal: {
     fontSize: 18,
     fontWeight: 'bold',
     color: '#fd7e14',
   },
-  label: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#555',
-    marginBottom: 8,
-    marginTop: 5,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 10,
-    fontSize: 16,
-    backgroundColor: '#fff',
-  },
-  inputValor: {
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 5,
-    fontSize: 20,
-    fontWeight: 'bold',
-    backgroundColor: '#fff',
-    textAlign: 'center',
-  },
-  textArea: {
-    height: 80,
-    textAlignVertical: 'top',
-  },
-  validadeContainer: {
+  pagamentoContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 10,
+    marginBottom: 15,
   },
-  validadeOpcao: {
+  opcaoPagamento: {
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 20,
     backgroundColor: '#e9ecef',
   },
-  validadeOpcaoAtiva: {
-    backgroundColor: '#fd7e14',
+  opcaoPagamentoAtiva: {
+    backgroundColor: '#28a745',
   },
-  validadeOpcaoTexto: {
+  opcaoPagamentoTexto: {
     fontSize: 12,
     color: '#666',
   },
-  validadeOpcaoTextoAtivo: {
+  opcaoPagamentoTextoAtivo: {
     color: 'white',
     fontWeight: 'bold',
+  },
+  textArea: {
+    height: 80,
+    textAlignVertical: 'top',
   },
   botoesContainer: {
     flexDirection: 'row',
@@ -1084,13 +1347,18 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   previewEmpresa: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: 'bold',
     textAlign: 'center',
     marginBottom: 5,
   },
+  previewLogo: {
+    width: '100%',
+    height: 80,
+    marginBottom: 10,
+  },
   previewEmpresaInfo: {
-    fontSize: 10,
+    fontSize: 9,
     textAlign: 'center',
     color: '#666',
   },
@@ -1098,84 +1366,85 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: 'bold',
     textAlign: 'center',
-    marginVertical: 15,
+    marginTop: 15,
   },
-  previewSubTitulo: {
+  previewData: {
     fontSize: 12,
-    fontWeight: 'bold',
-    color: '#fd7e14',
-    marginVertical: 8,
+    textAlign: 'center',
+    color: '#666',
   },
-  previewLinha: {
-    marginBottom: 8,
+  previewVencimento: {
+    fontSize: 12,
+    textAlign: 'center',
+    color: '#666',
+    marginBottom: 15,
+  },
+  previewCliente: {
+    backgroundColor: '#f5f5f5',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 15,
   },
   previewLabel: {
     fontSize: 12,
     fontWeight: 'bold',
     color: '#666',
-    marginBottom: 2,
   },
   previewValor: {
     fontSize: 14,
     color: '#333',
   },
-  previewDivider: {
-    height: 1,
-    backgroundColor: '#eee',
-    marginVertical: 10,
+  previewTabela: {
+    marginVertical: 15,
   },
-  previewItem: {
-    backgroundColor: '#f9f9f9',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 10,
-  },
-  previewItemNumero: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#fd7e14',
-    marginBottom: 5,
-  },
-  previewItemEquipamento: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  previewItemDescricao: {
-    fontSize: 12,
-    color: '#666',
-    marginTop: 3,
-  },
-  previewItemValor: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#28a745',
-    marginTop: 5,
-  },
-  previewTotal: {
+  previewTabelaHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    backgroundColor: '#e9ecef',
+    padding: 8,
+    borderRadius: 4,
+  },
+  previewTabelaLinha: {
+    flexDirection: 'row',
+    padding: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  previewTabelaCelula: {
+    fontSize: 10,
+  },
+  previewDescricao: {
+    flex: 4,
+  },
+  previewValorUnitario: {
+    flex: 2,
+    textAlign: 'right',
+  },
+  previewQuantidade: {
+    flex: 1.5,
+    textAlign: 'center',
+  },
+  previewTotalItem: {
+    flex: 2,
+    textAlign: 'right',
+  },
+  previewTotais: {
+    alignItems: 'flex-end',
     marginTop: 15,
-    paddingTop: 15,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#ddd',
   },
-  previewTotalLabel: {
+  previewTotalFinal: {
     fontSize: 16,
     fontWeight: 'bold',
-    color: '#333',
-  },
-  previewTotalValor: {
-    fontSize: 18,
-    fontWeight: 'bold',
     color: '#fd7e14',
+    marginTop: 5,
   },
-  previewObservacao: {
-    backgroundColor: '#f5f5f5',
+  previewPagamento: {
+    marginTop: 15,
     padding: 10,
+    backgroundColor: '#f5f5f5',
     borderRadius: 8,
-    marginVertical: 10,
   },
   previewAssinatura: {
     marginTop: 30,
@@ -1187,9 +1456,26 @@ const styles = StyleSheet.create({
     borderBottomColor: '#000',
     marginVertical: 10,
   },
+  previewAssinaturaImagem: {
+    width: 200,
+    height: 60,
+    marginVertical: 5,
+  },
   previewAssinaturaTexto: {
     fontSize: 10,
     color: '#666',
+  },
+  previewDataLocal: {
+    fontSize: 10,
+    color: '#666',
+    marginTop: 5,
+  },
+  previewRodape: {
+    marginTop: 15,
+    textAlign: 'center',
+    fontSize: 10,
+    color: '#999',
+    fontStyle: 'italic',
   },
   botoesPreview: {
     flexDirection: 'row',
@@ -1198,9 +1484,16 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#eee',
   },
+  botaoPDF: {
+    flex: 1,
+    backgroundColor: '#dc3545',
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
   botaoCompartilhar: {
     flex: 1,
-    backgroundColor: '#fd7e14',
+    backgroundColor: '#28a745',
     padding: 12,
     borderRadius: 8,
     alignItems: 'center',
@@ -1208,5 +1501,39 @@ const styles = StyleSheet.create({
   botaoPreviewTexto: {
     color: 'white',
     fontWeight: 'bold',
+  },
+  switchContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginHorizontal: 10,
+    marginVertical: 10,
+  },
+  labelConfigPequeno: {
+    fontSize: 14,
+    color: '#555',
+  },
+  botaoImagem: {
+    backgroundColor: '#e9ecef',
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginVertical: 5,
+    marginHorizontal: 10,
+  },
+  botaoImagemTexto: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#333',
+  },
+  botaoImagemDescricao: {
+    fontSize: 11,
+    color: '#666',
+    marginTop: 4,
+  },
+  divisor: {
+    height: 1,
+    backgroundColor: '#ddd',
+    marginVertical: 15,
   },
 });

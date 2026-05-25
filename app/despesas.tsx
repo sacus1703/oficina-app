@@ -1,7 +1,14 @@
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, StatusBar, Alert, ActivityIndicator, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
-import { useState, useEffect, useCallback } from 'react';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, StatusBar, Alert, ActivityIndicator, Modal, ScrollView, KeyboardAvoidingView, Platform, RefreshControl } from 'react-native';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { 
+  addDespesa,
+  getDespesas,
+  getDespesasUltimos6Meses,
+  updateDespesa,
+  removeDespesa
+} from './services/database';
 import { formatMoney, formatMoneyInput, parseMoney } from './utils/formatters';
 
 // ============================================
@@ -70,44 +77,13 @@ const MESES = [
 ];
 
 // ============================================
-// STORAGE KEYS
-// ============================================
-
-const STORAGE_KEY = '@despesas_app';
-
-// ============================================
-// FUNÇÕES DE ARMAZENAMENTO
-// ============================================
-
-async function salvarDespesas(despesas: Despesa[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(despesas));
-  } catch (error) {
-    console.error('Erro ao salvar despesas:', error);
-  }
-}
-
-async function carregarDespesasStorage(): Promise<Despesa[]> {
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      return JSON.parse(saved);
-    }
-    return [];
-  } catch (error) {
-    console.error('Erro ao carregar despesas:', error);
-    return [];
-  }
-}
-
-// ============================================
 // TELA PRINCIPAL
 // ============================================
 
 export default function DespesasScreen() {
-  const [despesas, setDespesas] = useState<Despesa[]>([]);
   const [despesasFiltradas, setDespesasFiltradas] = useState<Despesa[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [abaAtiva, setAbaAtiva] = useState<'atual' | 'historico'>('atual');
   
   // Estado para mês/ano selecionado
@@ -129,6 +105,8 @@ export default function DespesasScreen() {
   const [fornecedor, setFornecedor] = useState('');
   const [observacoes, setObservacoes] = useState('');
   const [status, setStatus] = useState(STATUS[0]);
+  const [dataDespesa, setDataDespesa] = useState(new Date());
+  const [showDatePicker, setShowDatePicker] = useState(false);
   
   // Estado dos modais
   const [modalCategoriaVisivel, setModalCategoriaVisivel] = useState(false);
@@ -142,8 +120,11 @@ export default function DespesasScreen() {
   const [modalExcluirVisivel, setModalExcluirVisivel] = useState(false);
   const [despesaParaExcluir, setDespesaParaExcluir] = useState<Despesa | null>(null);
 
-  // Anos disponíveis
-  const anos = ['2023', '2024', '2025', '2026', '2027', '2028'];
+  // Anos disponíveis (dinâmicos)
+  const anos = useMemo(() => {
+    const anoAtual = new Date().getFullYear();
+    return Array.from({ length: 10 }, (_, i) => (anoAtual - 5 + i).toString());
+  }, []);
 
   // Calcular estatísticas do mês
   const calcularEstatisticasMes = useCallback((dados: Despesa[], mes: number, ano: number) => {
@@ -166,62 +147,65 @@ export default function DespesasScreen() {
   }, []);
 
   // Carregar histórico
-  const carregarHistorico = useCallback((dados: Despesa[]) => {
-    const mesesMap = new Map<string, { totalValor: number; quantidade: number }>();
-    
-    dados.forEach(despesa => {
-      const data = new Date(despesa.dataDespesa);
-      const key = `${data.getFullYear()}-${data.getMonth() + 1}`;
-      
-      if (!mesesMap.has(key)) {
-        mesesMap.set(key, { totalValor: 0, quantidade: 0 });
-      }
-      const item = mesesMap.get(key)!;
-      item.totalValor += despesa.valor;
-      item.quantidade++;
-    });
-    
-    const historicoArray: HistoricoItem[] = Array.from(mesesMap.entries()).map(([key, value]) => {
-      const [ano, mes] = key.split('-');
-      return {
-        mes: parseInt(mes),
-        ano: parseInt(ano),
-        nomeMes: MESES[parseInt(mes) - 1],
-        totalValor: value.totalValor,
-        quantidade: value.quantidade
-      };
-    });
-    
-    historicoArray.sort((a, b) => {
-      if (a.ano !== b.ano) return b.ano - a.ano;
-      return b.mes - a.mes;
-    });
-    
+  const carregarHistorico = useCallback(async () => {
+    const dados = await getDespesasUltimos6Meses();
+    const historicoArray: HistoricoItem[] = dados.map((item: any) => ({
+      mes: item.mes,
+      ano: item.ano,
+      nomeMes: MESES[item.mes - 1],
+      totalValor: item.totalDespesas,
+      quantidade: item.quantidade
+    }));
     setHistorico(historicoArray);
   }, []);
 
   // Carregar dados
   const carregarDados = useCallback(async () => {
     setLoading(true);
-    const dados = await carregarDespesasStorage();
-    setDespesas(dados);
-    calcularEstatisticasMes(dados, mesSelecionado, anoSelecionado);
-    carregarHistorico(dados);
+    const dados = await getDespesas();
+    calcularEstatisticasMes(dados as Despesa[], mesSelecionado, anoSelecionado);
+    await carregarHistorico();
     setLoading(false);
   }, [mesSelecionado, anoSelecionado, calcularEstatisticasMes, carregarHistorico]);
 
+  // Carregar apenas quando mês/ano mudar
   useEffect(() => {
     carregarDados();
+  }, [mesSelecionado, anoSelecionado, carregarDados]);
+
+  // Refresh (pull-to-refresh)
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await carregarDados();
+    setRefreshing(false);
   }, [carregarDados]);
 
   // Formatar valor
-  function handleValorChange(text: string) {
+  const handleValorChange = useCallback((text: string) => {
     const formatted = formatMoneyInput(text);
     setValor(formatted);
-  }
+  }, []);
+
+  // Formatar data para exibição
+  const formatarData = useCallback((data: Date) => {
+    return data.toLocaleDateString('pt-BR');
+  }, []);
+
+  // Limpar formulário
+  const limparFormulario = useCallback(() => {
+    setDescricao('');
+    setCategoria(CATEGORIAS[0]);
+    setValor('');
+    setFormaPagamento(FORMAS_PAGAMENTO[0]);
+    setFornecedor('');
+    setObservacoes('');
+    setStatus(STATUS[0]);
+    setDataDespesa(new Date());
+    setEditandoId(null);
+  }, []);
 
   // Adicionar ou atualizar despesa
-  async function salvarDespesa() {
+  const salvarDespesa = useCallback(async () => {
     if (!descricao.trim()) {
       Alert.alert('Atenção', 'Digite a descrição da despesa!');
       return;
@@ -233,47 +217,50 @@ export default function DespesasScreen() {
       return;
     }
     
-    const novaDespesa: Despesa = {
-      id: editandoId || Date.now(),
-      descricao: descricao.trim(),
-      categoria,
-      valor: valorNumerico,
-      dataDespesa: new Date().toISOString(),
-      formaPagamento,
-      fornecedor: fornecedor.trim(),
-      observacoes: observacoes.trim(),
-      status
-    };
-    
-    let novasDespesas: Despesa[];
     if (editandoId) {
-      novasDespesas = despesas.map(d => d.id === editandoId ? novaDespesa : d);
+      // Atualizar despesa existente
+      const success = await updateDespesa(
+        editandoId,
+        descricao.trim(),
+        categoria,
+        valorNumerico,
+        formaPagamento,
+        fornecedor.trim(),
+        observacoes.trim(),
+        status
+      );
+      
+      if (success) {
+        await carregarDados();
+        limparFormulario();
+        Alert.alert('Sucesso', 'Despesa atualizada!');
+      } else {
+        Alert.alert('Erro', 'Não foi possível atualizar a despesa');
+      }
     } else {
-      novasDespesas = [novaDespesa, ...despesas];
+      // Adicionar nova despesa
+      const newId = await addDespesa(
+        descricao.trim(),
+        categoria,
+        valorNumerico,
+        formaPagamento,
+        fornecedor.trim(),
+        observacoes.trim(),
+        status
+      );
+      
+      if (newId) {
+        await carregarDados();
+        limparFormulario();
+        Alert.alert('Sucesso', 'Despesa adicionada!');
+      } else {
+        Alert.alert('Erro', 'Não foi possível adicionar a despesa');
+      }
     }
-    
-    await salvarDespesas(novasDespesas);
-    setDespesas(novasDespesas);
-    calcularEstatisticasMes(novasDespesas, mesSelecionado, anoSelecionado);
-    carregarHistorico(novasDespesas);
-    limparFormulario();
-    Alert.alert('Sucesso', editandoId ? 'Despesa atualizada!' : 'Despesa adicionada!');
-  }
-
-  // Limpar formulário
-  function limparFormulario() {
-    setDescricao('');
-    setCategoria(CATEGORIAS[0]);
-    setValor('');
-    setFormaPagamento(FORMAS_PAGAMENTO[0]);
-    setFornecedor('');
-    setObservacoes('');
-    setStatus(STATUS[0]);
-    setEditandoId(null);
-  }
+  }, [descricao, categoria, valor, formaPagamento, fornecedor, observacoes, status, editandoId, , carregarDados, limparFormulario]);
 
   // Editar despesa
-  function editarDespesa(despesa: Despesa) {
+  const editarDespesa = useCallback((despesa: Despesa) => {
     setDescricao(despesa.descricao);
     setCategoria(despesa.categoria);
     setValor(formatMoney(despesa.valor));
@@ -281,43 +268,51 @@ export default function DespesasScreen() {
     setFornecedor(despesa.fornecedor);
     setObservacoes(despesa.observacoes);
     setStatus(despesa.status);
+    setDataDespesa(new Date(despesa.dataDespesa));
     setEditandoId(despesa.id);
     setAbaAtiva('atual');
-  }
+  }, []);
 
   // Alternar status (Pago/Pendente)
-  async function alternarStatus(despesa: Despesa) {
+  const alternarStatus = useCallback(async (despesa: Despesa) => {
     const novoStatus = despesa.status === 'pago' ? 'pendente' : 'pago';
-    const despesaAtualizada = { ...despesa, status: novoStatus };
-    const novasDespesas = despesas.map(d => d.id === despesa.id ? despesaAtualizada : d);
-    await salvarDespesas(novasDespesas);
-    setDespesas(novasDespesas);
-    calcularEstatisticasMes(novasDespesas, mesSelecionado, anoSelecionado);
-    carregarHistorico(novasDespesas);
-  }
+    const success = await updateDespesa(
+      despesa.id,
+      despesa.descricao,
+      despesa.categoria,
+      despesa.valor,
+      despesa.formaPagamento,
+      despesa.fornecedor,
+      despesa.observacoes,
+      novoStatus
+    );
+    
+    if (success) {
+      await carregarDados();
+    }
+  }, [carregarDados]);
 
   // Confirmar exclusão
-  function confirmarExclusao(despesa: Despesa) {
+  const confirmarExclusao = useCallback((despesa: Despesa) => {
     setDespesaParaExcluir(despesa);
     setModalExcluirVisivel(true);
-  }
+  }, []);
 
   // Excluir despesa
-  async function excluirDespesa() {
+  const excluirDespesa = useCallback(async () => {
     if (despesaParaExcluir) {
-      const novasDespesas = despesas.filter(d => d.id !== despesaParaExcluir.id);
-      await salvarDespesas(novasDespesas);
-      setDespesas(novasDespesas);
-      calcularEstatisticasMes(novasDespesas, mesSelecionado, anoSelecionado);
-      carregarHistorico(novasDespesas);
-      setModalExcluirVisivel(false);
-      setDespesaParaExcluir(null);
-      Alert.alert('Sucesso', 'Despesa removida!');
+      const success = await removeDespesa(despesaParaExcluir.id);
+      if (success) {
+        await carregarDados();
+        setModalExcluirVisivel(false);
+        setDespesaParaExcluir(null);
+        Alert.alert('Sucesso', 'Despesa removida!');
+      }
     }
-  }
+  }, [despesaParaExcluir, carregarDados]);
 
   // Renderizar badge de status
-  function renderStatusBadge(status: string, size: 'small' | 'large' = 'small') {
+  const renderStatusBadge = useCallback((status: string, size: 'small' | 'large' = 'small') => {
     const config = status === 'pago' 
       ? { text: '✅ Pago', color: '#155724', bg: '#d4edda' }
       : { text: '⏳ Pendente', color: '#856404', bg: '#fff3cd' };
@@ -329,34 +324,30 @@ export default function DespesasScreen() {
         </Text>
       </View>
     );
-  }
+  }, []);
 
-  // Formatar data
-  function formatarData(data: string) {
-    try {
-      return new Date(data).toLocaleDateString('pt-BR');
-    } catch {
-      return data;
-    }
-  }
-
-  function getNomeMes(mes: number): string {
+  const getNomeMes = useCallback((mes: number): string => {
     return MESES[mes - 1];
-  }
+  }, []);
 
-  function selecionarMes(mes: number) {
+  const selecionarMes = useCallback((mes: number) => {
     setMesSelecionado(mes);
     setModalMesVisivel(false);
-    carregarDados();
-  }
+  }, []);
 
-  function selecionarAno(ano: number) {
+  const selecionarAno = useCallback((ano: number) => {
     setAnoSelecionado(ano);
     setModalAnoVisivel(false);
-    carregarDados();
-  }
+  }, []);
 
-  if (loading) {
+  const onDateChange = useCallback((event: any, selectedDate?: Date) => {
+    setShowDatePicker(false);
+    if (selectedDate) {
+      setDataDespesa(selectedDate);
+    }
+  }, []);
+
+  if (loading && !refreshing) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#dc3545" />
@@ -410,6 +401,9 @@ export default function DespesasScreen() {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.scrollContent}
               keyboardShouldPersistTaps="handled"
+              refreshControl={
+                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+              }
             >
               {/* Seletor de Mês/Ano */}
               <View style={styles.seletorContainer}>
@@ -465,6 +459,21 @@ export default function DespesasScreen() {
                   onChangeText={handleValorChange}
                   keyboardType="numeric"
                 />
+                
+                {/* Seletor de Data */}
+                <TouchableOpacity style={styles.seletorBotao} onPress={() => setShowDatePicker(true)}>
+                  <Text style={styles.seletorLabel}>Data da Despesa</Text>
+                  <Text style={styles.seletorValor}>{formatarData(dataDespesa)}</Text>
+                </TouchableOpacity>
+                
+                {showDatePicker && (
+                  <DateTimePicker
+                    value={dataDespesa}
+                    mode="date"
+                    display="default"
+                    onChange={onDateChange}
+                  />
+                )}
                 
                 <TouchableOpacity style={styles.seletorBotao} onPress={() => setModalPagamentoVisivel(true)}>
                   <Text style={styles.seletorLabel}>Forma de Pagamento</Text>
@@ -531,7 +540,7 @@ export default function DespesasScreen() {
                     ) : null}
                     
                     <View style={styles.despesaFooter}>
-                      <Text style={styles.despesaData}>📅 {formatarData(item.dataDespesa)}</Text>
+                      <Text style={styles.despesaData}>📅 {formatarData(new Date(item.dataDespesa))}</Text>
                       <Text style={styles.despesaValor}>{formatMoney(item.valor)}</Text>
                     </View>
                     
@@ -568,7 +577,13 @@ export default function DespesasScreen() {
 
           {/* Conteúdo da Aba Histórico */}
           {abaAtiva === 'historico' && (
-            <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+            <ScrollView 
+              style={styles.scrollArea} 
+              showsVerticalScrollIndicator={false}
+              refreshControl={
+                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+              }
+            >
               <Text style={styles.historicoTitulo}>📈 Histórico de Despesas</Text>
               
               {historico.length === 0 ? (
@@ -616,7 +631,7 @@ export default function DespesasScreen() {
             </ScrollView>
           )}
 
-          {/* Modais */}
+          {/* Modais - manter os mesmos do código original */}
           <Modal visible={modalCategoriaVisivel} transparent animationType="slide">
             <View style={styles.modalContainer}>
               <View style={styles.modalContent}>
@@ -777,7 +792,7 @@ export default function DespesasScreen() {
 }
 
 // ============================================
-// ESTILOS (mantidos iguais)
+// ESTILOS
 // ============================================
 
 const styles = StyleSheet.create({

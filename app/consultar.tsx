@@ -2,8 +2,10 @@
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, StatusBar, ScrollView, ActivityIndicator } from 'react-native';
 import { useState, useEffect } from 'react';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { getClientes, getServicosByCliente, getEstatisticasCliente } from './services/database';
 import { formatMoney, formatNumber } from './utils/formatters';
+import { openWhatsApp } from './utils/whatsapp';
 
 type Cliente = {
   id: number;
@@ -64,11 +66,9 @@ export default function ConsultarScreen() {
     setClienteSelecionado(cliente);
     setCarregando(true);
     
-    // Carregar serviços do cliente
     const servicosCliente = await getServicosByCliente(cliente.id);
     setServicos(servicosCliente as Servico[]);
     
-    // Carregar estatísticas do cliente
     const stats = await getEstatisticasCliente(cliente.id);
     setEstatisticas(stats as EstatisticasCliente);
     
@@ -137,7 +137,16 @@ export default function ConsultarScreen() {
           {/* Informações do cliente */}
           <View style={styles.clienteHeader}>
             <Text style={styles.clienteNome}>{clienteSelecionado.nome}</Text>
-            <Text style={styles.clienteTelefone}>📞 {clienteSelecionado.telefone}</Text>
+            <View style={styles.clienteTelefoneLinha}>
+              <Text style={styles.clienteTelefone}>📞 {clienteSelecionado.telefone}</Text>
+              <TouchableOpacity 
+                style={styles.botaoWhatsapp}
+                onPress={() => openWhatsApp(clienteSelecionado.telefoneRaw)}
+              >
+                <Ionicons name="logo-whatsapp" size={20} color="#25D366" />
+                <Text style={styles.botaoWhatsappTexto}>WhatsApp</Text>
+              </TouchableOpacity>
+            </View>
             <Text style={styles.clienteDesde}>
               Cliente desde: {formatarData(clienteSelecionado.dataCadastro)}
             </Text>
@@ -261,7 +270,7 @@ export default function ConsultarScreen() {
                   <Text style={styles.clienteNomeLista}>{item.nome}</Text>
                   <Text style={styles.clienteTelefoneLista}>📞 {item.telefone}</Text>
                 </View>
-                <Text style={styles.setaIndicador}>›</Text>
+                <Ionicons name="chevron-forward" size={20} color="#ccc" />
               </View>
             </TouchableOpacity>
           )}
@@ -333,10 +342,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
   },
   clienteInfo: {
     flex: 1,
@@ -350,10 +355,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     marginTop: 4,
-  },
-  setaIndicador: {
-    fontSize: 24,
-    color: '#ccc',
   },
   // Estilos da tela de detalhes
   clienteHeader: {
@@ -369,10 +370,30 @@ const styles = StyleSheet.create({
     color: '#333',
     marginBottom: 8,
   },
+  clienteTelefoneLinha: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginBottom: 4,
+  },
   clienteTelefone: {
     fontSize: 16,
     color: '#666',
-    marginBottom: 4,
+  },
+  botaoWhatsapp: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e9ecef',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+    gap: 5,
+  },
+  botaoWhatsappTexto: {
+    fontSize: 12,
+    color: '#25D366',
+    fontWeight: 'bold',
   },
   clienteDesde: {
     fontSize: 12,

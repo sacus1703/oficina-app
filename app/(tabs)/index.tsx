@@ -57,23 +57,6 @@ export default function HomeScreen() {
     );
   }
 
-  // Função para Nota Fiscal
-  function handleNotaFiscal() {
-    Alert.alert(
-      'Nota Fiscal',
-      'Deseja abrir o portal da NF-e?\n\nVocê será redirecionado para o site oficial.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        { 
-          text: 'Abrir Portal', 
-          onPress: () => {
-            Alert.alert('Redirecionar', 'Em produção, abriria o site: https://www.nfse.gov.br/EmissorNacional');
-          }
-        }
-      ]
-    );
-  }
-
   return (
     <>
       <StatusBar barStyle="dark-content" backgroundColor="#f5f5f5" />
@@ -202,7 +185,7 @@ export default function HomeScreen() {
           {/* Nota Fiscal */}
           <TouchableOpacity 
             style={styles.menuItem}
-            onPress={handleNotaFiscal}
+            onPress={() => router.push('/notafiscal')}
           >
             <View style={[styles.menuIcone, { backgroundColor: '#6c757d' }]}>
               <Text style={styles.menuIconeTexto}>📃</Text>

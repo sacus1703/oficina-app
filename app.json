@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "OficinaApp",
-    "slug": "OficinaApp",
+    "name": "Oficina App",
+    "slug": "oficina-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -26,7 +26,8 @@
     },
     "plugins": [
       "expo-router",
-      "expo-sqlite"
+      "expo-sqlite",
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true
@@ -36,7 +37,7 @@
         "origin": false
       },
       "eas": {
-        "projectId": "seu-project-id-aqui"
+        "projectId": "cde9fed9-8bac-413f-80d9-41965e048467"
       }
     }
   }

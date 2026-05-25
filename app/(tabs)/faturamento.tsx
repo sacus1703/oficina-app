@@ -63,7 +63,7 @@ export default function FaturamentoScreen() {
     const despesasHistorico = await getDespesasUltimos6Meses();
     
     const historicoCompleto: HistoricoItem[] = faturamentoHistorico.map((item: any, index: number) => {
-      const despesasDoMes = despesasHistorico.find((d: any) => d.mes === item.mes && d.ano === item.ano) || { totalDespesas: 0 };
+      const despesasDoMes = despesasHistorico.find((d: any) => d.mes === item.mes && d.ano === item.ano) || { totalDespesas: 0, quantidade: 0  };
       return {
         mes: item.mes,
         ano: item.ano,
